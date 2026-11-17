@@ -1,0 +1,5 @@
+requests>=2.32,<3
+orjson>=3.10,<4
+zstandard>=0.23,<1
+pyahocorasick>=2.1,<3
+urllib3>=1.26.20,<3

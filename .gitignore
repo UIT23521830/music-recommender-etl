@@ -1,0 +1,12 @@
+/data/
+/outputs/
+/outputs-reviewed/
+/.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3*
+*.log
+*.tmp
+*.tar
+*.tar.*
+*.zst
