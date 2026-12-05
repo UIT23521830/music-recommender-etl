@@ -26,7 +26,9 @@ def main():
               "failures": [(str(t), message) for t, message in result.failures],
               "errors": [(str(t), message) for t, message in result.errors],
               "skipped": [(str(test), reason) for test, reason in result.skipped], "passed": result.wasSuccessful(),
-              "dependencies": {name: importlib.metadata.version(name) for name in ("requests", "beautifulsoup4", "pyarrow", "zstandard")},
+              "dependencies": {name: importlib.metadata.version(name) for name in
+                               (("requests", "beautifulsoup4", "pyarrow", "zstandard", "tzdata")
+                                if platform.system() == "Windows" else ("requests", "beautifulsoup4", "pyarrow", "zstandard"))},
               "scope": "Synthetic transport/process-interruption fixtures; not an assertion that a whole real archive has been scanned"}
     target = ROOT / "test-results"
     target.mkdir(exist_ok=True)

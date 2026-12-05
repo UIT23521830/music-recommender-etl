@@ -53,4 +53,6 @@ Thêm `--state state` để đo đọc thư mục state đang có, không sửa 
 
 Bộ kiểm thử local đạt **57/57**, gồm so sánh bảng SQLite và cursor với thuật toán cũ; replay batch; trùng sự kiện giữa các batch; ID null/khác kiểu; batch không có ứng viên; offset sai; rollback khi lỗi ghi hàng loạt; quota cập nhật ngay sau khi file tăng kích thước; và chỉ dọn cache thuộc phạm vi. Kiểm thử không chứng minh nguồn có đủ mọi trường cho mọi người hoặc toàn dump đã hoàn tất.
 
+CI trên Windows sạch phát hiện thiếu cơ sở múi giờ IANA khi Arrow chuyển timestamp có timezone sang Python. Dependency `tzdata` được khai báo riêng cho Windows, giữ nguyên test timestamp có timezone thay vì bỏ qua trường hợp này. Sau khi wrapper nạp bản tối ưu từ checkpoint, phép đối chiếu hash logic xác nhận 2.015 dòng user đã hoàn thành và 72.094 dòng feedback của họ giữ nguyên; kế hoạch nguồn ghim không đổi.
+
 Các hạn mức state 4 GiB, SQLite 2 GiB, cache 128 MiB, dự phòng ổ 5 GiB, giới hạn row group và khoảng nghỉ API vẫn giữ nguyên. Không thêm GPU hoặc tăng số yêu cầu tới MusicBrainz để tạo tốc độ giả khi nguồn đang giới hạn hay yêu cầu xác minh.
