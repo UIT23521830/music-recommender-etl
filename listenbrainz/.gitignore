@@ -11,3 +11,12 @@ transfer-checkpoint/
 private-backups/
 *.sqlite3.gz
 .ipynb_checkpoints/
+.env
+.env.*
+*.env
+!.env.example
+!*.env.example
+*.log
+build/
+dist/
+*.egg-info/

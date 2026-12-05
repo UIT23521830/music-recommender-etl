@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "listenbrainz-recommender-etl"
+description = "Resumable, bounded-disk ListenBrainz and MusicBrainz ETL"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["version", "dependencies"]
+
+[project.optional-dependencies]
+colab-hub = [
+  "colab-cli-hub @ git+https://github.com/khoinguyen59/colab-cli-hub.git@54b4c26884dd36967cd3755fdaddbc5758982906",
+]
+
+[project.urls]
+Repository = "https://github.com/UIT23521830/vietnamese-music-etl"
+
+[project.scripts]
+listenbrainz-etl = "pipeline:main"
+listenbrainz-cloud = "cloud:main"
+
+[tool.setuptools]
+py-modules = ["pipeline", "cloud"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["lb_etl*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "lb_etl.__version__"}
+dependencies = {file = ["requirements.txt"]}

@@ -2,9 +2,24 @@
 
 Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
 
+## Cấu trúc
+
+```text
+listenbrainz/
+  pyproject.toml        # Package, dependencies, CLI entrypoints
+  pipeline.py          # Điều phối ETL local
+  cloud.py             # Phiên có giới hạn và backup/restore
+  lb_etl/              # I/O, state, profiles, scan, metadata, export
+  configs/             # Cấu hình mẫu, không chứa key
+  notebooks/           # Notebook Colab
+  docs/                # Cloud, hiệu năng và đánh giá broker
+  tests/               # Fixture, lỗi mạng và khôi phục
+.github/workflows/     # Kiểm thử Linux/Windows và cài package
+```
+
 ## Chạy trên Colab
 
-[Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/vietnamese-music-etl/blob/feat/listenbrainz-cloud/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](docs/CLOUD.md)
+[Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/vietnamese-music-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](docs/CLOUD.md)
 
 Chọn CPU. Mã nguồn ở GitHub; database hoạt động ở VM Colab; checkpoint nén nằm trên Drive riêng. Mỗi phiên mặc định 4 giờ, backup và in tiến độ mỗi 3 phút, giữ hai generation. Cần tự cấp quyền Drive và dừng lượt chạy Windows trước khi chuyển checkpoint mới nhất. Colab có thể kết thúc phiên; chương trình không giữ phiên hoặc vượt giới hạn dịch vụ.
 
@@ -33,10 +48,12 @@ flowchart LR
 Python 3.11 trở lên. Trong thư mục `listenbrainz`:
 
 ```text
-python -m pip install -r requirements.txt
+python -X utf8 -m pip install .
 python -X utf8 -B run_tests.py
-python -X utf8 -B pipeline.py run --state state
+listenbrainz-etl run --state state
 ```
+
+`listenbrainz-cloud` cung cấp các lệnh snapshot, restore và run cho phiên cloud. Có thể tiếp tục dùng `python pipeline.py`/`python cloud.py` nếu không cài entrypoint.
 
 Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. Lệnh `run` tiếp tục state hiện có. `scan` chỉ là phần trăm duyệt dump lượt nghe; `eligible` là cổng sơ bộ; `qualified` chỉ được tính sau làm sạch.
 
@@ -51,6 +68,8 @@ Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country côn
 `state/LATEST.json` trỏ đến generation đã kiểm tra gồm `users.jsonl`, `listens.jsonl`, `feedback.jsonl`, `recordings.jsonl`, `artists.jsonl`, `users-all-candidates.jsonl`, `listens-all-mapped.jsonl` và manifest. All-mapped vẫn chứa các bản ghi có cờ thiếu metadata; dùng tập nghiêm ngặt khi cần dữ liệu đủ trường. Không bảo đảm nguồn có đủ 1.000 user đạt toàn bộ điều kiện.
 
 ## Kiểm thử và phạm vi
+
+[Đánh giá colab-cli-hub](docs/COLAB_CLI_HUB.md): đã đọc client và chạy kiểm thử giả lập; chưa kết nối broker, cấp máy hoặc dùng key. Chức năng lưu Drive của dịch vụ được mô tả trả link công khai, nên cần kiểm tra chế độ riêng tư bằng fixture trước khi đưa dữ liệu người nghe vào.
 
 GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 50 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
 
