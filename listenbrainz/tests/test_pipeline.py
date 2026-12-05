@@ -385,6 +385,17 @@ class ExportTests(Isolated):
         rows = [event(1_500_000_000 + i * 86400, SONG1 if i % 2 == 0 else SONG2) for i in range(501)]
         scan.commit_batch(self.state, {"header_offset": 0, "name": "fixture/0.parquet"}, 0, 0, rows, {2: "fixture-user"}, {"tar_offset": 1024, "group": 0, "batch": 0})
 
+    def test_export_accepts_equivalent_state_path_spellings(self):
+        alias = self.root / "path-alias"
+        alias.mkdir()
+        self.state.close()
+        self.state = State(alias / "..", self.budget)
+        self.assertEqual(self.state.root, self.root.resolve())
+        self.fixture_dataset()
+        result = export.publish(self.state)
+        self.assertEqual(result["users_qualified"], 1)
+        self.assertEqual(result["files"]["listens.jsonl"]["rows"], 501)
+
     def test_qualified_export_hash_check_and_repeat(self):
         self.fixture_dataset()
         result = export.publish(self.state)

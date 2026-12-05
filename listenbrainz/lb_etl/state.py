@@ -34,7 +34,9 @@ CREATE INDEX IF NOT EXISTS feedback_user_recording_time ON feedback(name,recordi
 
 class State:
     def __init__(self, root, budget, max_db_bytes=2 * GIB):
-        self.root, self.budget = Path(root), budget
+        # Windows temp paths may use an 8.3 alias (RUNNER~1) while resolved
+        # export paths use the full name. Compare canonical paths consistently.
+        self.root, self.budget = Path(root).resolve(), budget
         budget.check(8 * MIB)
         self.db = sqlite3.connect(self.root / "state.sqlite3", timeout=5)
         self.db.row_factory = sqlite3.Row

@@ -48,7 +48,7 @@ Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country côn
 
 ## Kiểm thử và phạm vi
 
-GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 45 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
+GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 46 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
 
 Không commit `state`, SQLite, checkpoint nén, cache, log hoặc dữ liệu người nghe. Kiểm tra điều kiện sử dụng của từng nguồn trước khi phân phối dataset.
 
