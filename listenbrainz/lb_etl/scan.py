@@ -3,6 +3,8 @@
 from bisect import bisect_left
 import json
 
+import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from .dump import RangeFile, next_member
@@ -35,22 +37,52 @@ def normalize(row, name, member, row_group, ordinal):
     return sha(json.dumps(identity, ensure_ascii=False).encode()), result, encoded
 
 
-def commit_batch(state, member, group, batch_no, rows, users, next_cursor):
+def candidate_rows(batch, user_ids):
+    """Convert only candidates; preserve their original row offsets for provenance."""
+    column = batch.column(batch.schema.get_field_index("user_id"))
+    if column.type != pa.int64():
+        # Keep the original Python lookup semantics for other representations.
+        return batch.to_pylist(), None
+    mask = pc.fill_null(pc.is_in(column, value_set=user_ids), False)
+    matched = pc.sum(mask).as_py() or 0
+    if matched == 0:
+        return [], []
+    if matched == batch.num_rows:
+        return batch.to_pylist(), None
+    offsets = pc.indices_nonzero(mask).to_pylist()
+    return batch.filter(mask).to_pylist(), offsets
+
+
+def commit_batch(state, member, group, batch_no, rows, users, next_cursor, *, source_rows=None, row_offsets=None):
     """This function is also exercised by fault-injection tests."""
+    source_rows = len(rows) if source_rows is None else source_rows
+    if source_rows < len(rows) or (row_offsets is None and source_rows != len(rows)):
+        raise ValueError("Filtered rows require their original source row offsets")
+    if row_offsets is None:
+        row_offsets = range(len(rows))
+    elif len(row_offsets) != len(rows) or any(type(i) is not int or not 0 <= i < source_rows for i in row_offsets):
+        raise ValueError("Invalid original row offsets")
+    if any(a >= b for a, b in zip(row_offsets, row_offsets[1:])):
+        raise ValueError("Original row offsets must be strictly increasing")
     key = (member["header_offset"], group, batch_no)
     with state.transaction(64 * MIB):
         if not state.db.execute("SELECT 1 FROM batches WHERE member_offset=? AND row_group=? AND batch=?", key).fetchone():
-            added = 0
-            for ordinal, row in enumerate(rows, start=batch_no * BATCH_SIZE):
+            events, recordings = [], set()
+            for offset, row in zip(row_offsets, rows, strict=True):
                 name = users.get(row["user_id"])
                 if name is None:
                     continue
+                ordinal = batch_no * BATCH_SIZE + offset
                 event, value, encoded = normalize(row, name, member["name"], group, ordinal)
-                inserted = state.db.execute("INSERT OR IGNORE INTO listens VALUES (?,?,?,?,?)", (event, row["user_id"], value["listened_at"], value["recording_mbid"], encoded))
-                added += inserted.rowcount
+                events.append((event, row["user_id"], value["listened_at"], value["recording_mbid"], encoded))
                 if value["recording_mbid"]:
-                    state.db.execute("INSERT OR IGNORE INTO recordings(mbid) VALUES (?)", (value["recording_mbid"],))
-            state.db.execute("INSERT INTO batches VALUES (?,?,?,?)", (*key, len(rows)))
+                    recordings.add(value["recording_mbid"])
+            inserted = state.db.executemany("INSERT OR IGNORE INTO listens VALUES (?,?,?,?,?)", events)
+            added = inserted.rowcount
+            if added < 0:
+                raise RuntimeError("SQLite did not return an inserted-row count")
+            state.db.executemany("INSERT OR IGNORE INTO recordings(mbid) VALUES (?)", [(mid,) for mid in sorted(recordings)])
+            state.db.execute("INSERT INTO batches VALUES (?,?,?,?)", (*key, source_rows))
             state.set("listens_stored_count", state.get("listens_stored_count", 0) + added)
             state.bump_revision()
         state.set("scan_cursor", next_cursor)
@@ -61,6 +93,7 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
         return True
     users = {r["numeric_id"]: r["name"] for r in state.db.execute("SELECT name,numeric_id FROM users WHERE status='eligible'")}
     sorted_ids = sorted(users)
+    user_ids = pa.array(sorted_ids, type=pa.int64())
     state.snapshot("listens", status="running", source_url=source["url"], archive_bytes=source["bytes"])
     with state.transaction(8 * MIB):
         state.db.execute("INSERT OR IGNORE INTO recordings(mbid) SELECT DISTINCT recording_mbid FROM feedback JOIN users USING(name) WHERE users.status='eligible' AND recording_mbid IS NOT NULL")
@@ -103,7 +136,9 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
                         if group == cursor["group"] and batch_no < cursor["batch"]:
                             continue
                         cursor = {"tar_offset": member["header_offset"], "group": group, "batch": batch_no + 1}
-                        commit_batch(state, member, group, batch_no, batch.to_pylist(), users, cursor)
+                        rows, offsets = candidate_rows(batch, user_ids)
+                        commit_batch(state, member, group, batch_no, rows, users, cursor,
+                                     source_rows=batch.num_rows, row_offsets=offsets)
                         batches += 1
                         state.snapshot("listens", current_member=member["name"], current_row_group=group,
                                        row_groups_total=parquet.metadata.num_row_groups, current_batch=batch_no,

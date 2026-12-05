@@ -21,3 +21,36 @@ Toàn bộ 1.000 hàng có năm trường chính giống nhau giữa hai phản 
 Một user có 12.780 love cần khoảng **13 trang** ở cỡ 1.000, so với **128 trang** ở cỡ 100. Chênh lệch số yêu cầu không được diễn giải là toàn bộ pipeline nhanh hơn mười lần. Các phần quét lịch sử, metadata, giới hạn nguồn và xác minh trình duyệt vẫn tồn tại.
 
 Nguồn giới hạn: [Feedback API](https://listenbrainz.readthedocs.io/en/latest/users/api/recordings.html), [MAX_ITEMS_PER_GET trong mã nguồn chính thức](https://github.com/metabrainz/listenbrainz-server/blob/master/listenbrainz/webserver/views/api_tools.py).
+
+## Giảm chi phí CPU và đọc thông tin file
+
+- Kiểm tra quota duyệt cây thư mục bằng `os.scandir`, lấy kích thước từ metadata của directory entry một lần. Mỗi lần kiểm tra vẫn đếm toàn bộ file hiện tại, kể cả file tạm và file ẩn; không dùng tổng dung lượng cũ hoặc bỏ bớt lần kiểm tra. Từ chối symlink/reparse point để không đi ra ngoài thư mục state.
+- Cache phản hồi chỉ sắp xếp khi vượt ngưỡng; xóa phản hồi có thời gian file cũ nhất trước. Đây là chính sách theo thời gian file, không phải LRU theo lần đọc.
+- Lọc numeric user ID trong Arrow trước khi tạo Python dictionary cho từng lượt nghe. Vẫn đọc Parquet qua HTTP Range như trước; thay đổi này giảm chuyển đổi đối tượng và CPU, không tự giảm byte mạng của cùng row group.
+- Ghi theo lô bằng SQLite `executemany`, gộp ID recording trùng trong batch. Cursor, số dòng nguồn và dữ liệu vẫn commit cùng transaction; giữ nguyên `synchronous=FULL`, batch 2.000 dòng và khóa sự kiện cũ. Vị trí dòng nguồn dùng offset trước khi lọc.
+
+### Phép đo offline trên Windows ngày 05/12/2026
+
+Python 3.13.2, PyArrow 20.0.0. Trung vị ba lần với inventory và 15 lần với lựa chọn dòng, sau warm-up cho lựa chọn dòng. Có thể chạy lại từ thư mục mã nguồn:
+
+```text
+python -X utf8 -B benchmarks/hotpaths.py --output test-results/hotpaths.json
+```
+
+Thêm `--state state` để đo đọc thư mục state đang có, không sửa database. Khi writer hoạt động, kích thước có thể thay đổi giữa hai lần đo; kiểm tra bằng nhau tuyệt đối được thực hiện trên fixture bất biến riêng.
+
+| Bước và đầu vào | Cách cũ | Cách mới | Kiểm tra kết quả |
+| --- | ---: | ---: | --- |
+| Đếm dung lượng 5.000 file fixture | 0,643 giây | 0,0215 giây | Cùng 640.000 byte |
+| Lựa chọn 20/2.000 dòng Arrow | 36,06 ms | 0,632 ms | Cùng hàng, offset, sự kiện và hash |
+| Lựa chọn toàn bộ 2.000 dòng Arrow | 35,37 ms | 34,89 ms | Cùng hàng, offset, sự kiện và hash |
+
+Ở mẫu thưa, số hàng chuyển sang đối tượng Python giảm 99%; tốc độ của bước lựa chọn khoảng 57 lần. Inventory fixture nhanh hơn khoảng 30 lần. Đây là **microbenchmark từng bước**, không phải tốc độ của toàn pipeline, không gồm tải mạng, giải mã Parquet hay commit SQLite. Không áp các hệ số này để dự báo giờ hoàn tất.
+
+### Đối chiếu nguồn thật và hồi quy
+
+Đọc đúng member `0.parquet` của snapshot full ngày 15/11/2026, chỉ nhận 70.680 byte qua Range, không tải full TAR. Member có 1.103 dòng thuộc bốn numeric user ID. Chọn một ID để so sánh thuật toán được 259 dòng; hai cách cho cùng dữ liệu chuẩn hóa, event hash và vị trí dòng nguồn. Tên user trong phép thử chỉ là nhãn fixture, không phải kết luận người đó đạt điều kiện hồ sơ.
+
+Bộ kiểm thử local đạt **57/57**, gồm so sánh bảng SQLite và cursor với thuật toán cũ; replay batch; trùng sự kiện giữa các batch; ID null/khác kiểu; batch không có ứng viên; offset sai; rollback khi lỗi ghi hàng loạt; quota cập nhật ngay sau khi file tăng kích thước; và chỉ dọn cache thuộc phạm vi. Kiểm thử không chứng minh nguồn có đủ mọi trường cho mọi người hoặc toàn dump đã hoàn tất.
+
+Các hạn mức state 4 GiB, SQLite 2 GiB, cache 128 MiB, dự phòng ổ 5 GiB, giới hạn row group và khoảng nghỉ API vẫn giữ nguyên. Không thêm GPU hoặc tăng số yêu cầu tới MusicBrainz để tạo tốc độ giả khi nguồn đang giới hạn hay yêu cầu xác minh.

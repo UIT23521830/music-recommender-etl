@@ -40,7 +40,7 @@ flowchart LR
 - Batches và cursor được commit cùng transaction; có khóa chống trùng sự kiện và một writer cho mỗi state local.
 - Trang xác minh MusicBrainz HTTP 200 được giữ là lỗi truy cập tạm thời, không coi user thiếu dữ liệu. Có nghỉ trước khi thử lại và không giải bước xác minh.
 - Metadata thiếu hoặc mapping mâu thuẫn có trạng thái rõ ràng; không tự bịa tuổi, thể loại hay ngày phát hành.
-- State mặc định tối đa 4 GiB; SQLite 2 GiB; dự trữ ổ local 5 GiB; cache API LRU 128 MiB. Chạm ngưỡng sẽ dừng có checkpoint. Không cam kết toàn bộ nguồn vừa trong hạn mức này.
+- State mặc định tối đa 4 GiB; SQLite 2 GiB; dự trữ ổ local 5 GiB; cache API 128 MiB, dọn phản hồi có thời gian file cũ nhất trước. Chạm ngưỡng sẽ dừng có checkpoint. Không cam kết toàn bộ nguồn vừa trong hạn mức này.
 - Backup online giữ các bảng dữ liệu, cursor và provenance, bỏ cache và export suy ra. Restore kiểm tra checksum, thử bản trước nếu bản mới hỏng và không ghi đè database đã tồn tại. Export được sinh lại từ database sau restore.
 
 ## Chạy local
@@ -59,7 +59,7 @@ Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. L�
 
 ## Hiệu năng
 
-Bước hồ sơ loại sớm người thiếu thông tin trước khi gọi listen-count. Feedback lấy 1.000 mục/trang, không kèm metadata bài trùng lặp, và có cursor giao dịch theo từng trang. Phản hồi không phải JSON không được cache và có thể thử lại sau thời gian nghỉ. Điều kiện dữ liệu và metadata MusicBrainz vẫn giữ nguyên. Xem [phép đo và giới hạn](docs/PERFORMANCE.md).
+Bước hồ sơ xét thông tin công khai trước khi gọi listen-count. Feedback lấy 1.000 mục/trang, có cursor giao dịch. Kiểm tra dung lượng dùng directory-entry metadata; quét lịch sử lọc user trong Arrow trước khi tạo đối tượng Python và ghi SQLite theo lô. Điều kiện dữ liệu, provenance, chống trùng và hạn mức ổ đĩa vẫn giữ nguyên. Có benchmark offline chạy lại được và đối chiếu một member dump thật với thuật toán cũ. Xem [phép đo và giới hạn](docs/PERFORMANCE.md).
 
 ## Điều kiện và đầu ra
 
@@ -71,7 +71,7 @@ Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country côn
 
 [Đánh giá colab-cli-hub](docs/COLAB_CLI_HUB.md): đã đọc client và chạy kiểm thử giả lập; chưa kết nối broker, cấp máy hoặc dùng key. Chức năng lưu Drive của dịch vụ được mô tả trả link công khai, nên cần kiểm tra chế độ riêng tư bằng fixture trước khi đưa dữ liệu người nghe vào.
 
-GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 50 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
+GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 57 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback, quota và đối chiếu bản tối ưu với thuật toán cũ. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
 
 Không commit `state`, SQLite, checkpoint nén, cache, log hoặc dữ liệu người nghe. Kiểm tra điều kiện sử dụng của từng nguồn trước khi phân phối dataset.
 

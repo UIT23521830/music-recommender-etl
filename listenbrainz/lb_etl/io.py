@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import random
 import shutil
+import stat
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -43,6 +44,23 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def regular_files(root, *, recursive=True):
+    """Read file sizes once using directory-entry metadata, without cached totals."""
+    pending = [os.fspath(root)]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+                if stat.S_ISLNK(info.st_mode) or reparse:
+                    raise ValueError("State directory must not contain symlinks or reparse points")
+                if stat.S_ISDIR(info.st_mode):
+                    if recursive:
+                        pending.append(entry.path)
+                elif stat.S_ISREG(info.st_mode):
+                    yield entry.path, info
+
+
 class Budget:
     def __init__(self, root, max_bytes=4 * GIB, min_free=5 * GIB):
         self.root = Path(root).resolve()
@@ -50,7 +68,7 @@ class Budget:
         self.max_bytes, self.min_free = int(max_bytes), int(min_free)
 
     def used(self):
-        return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
+        return sum(info.st_size for _, info in regular_files(self.root))
 
     def check(self, growth=0):
         if self.used() + growth > self.max_bytes:
@@ -236,13 +254,18 @@ class Http:
         (self.root / "http-cache" / (key + ".json")).unlink(missing_ok=True)
 
     def prune_cache(self, max_bytes=128 * MIB):
-        files = sorted((self.root / "http-cache").glob("*.json"), key=lambda p: p.stat().st_mtime)
-        total = sum(p.stat().st_size for p in files)
-        for path in files:
+        folder = self.root / "http-cache"
+        if not folder.exists():
+            return
+        files = [(path, info) for path, info in regular_files(folder, recursive=False) if Path(path).match("*.json")]
+        total = sum(info.st_size for _, info in files)
+        if total <= max_bytes:
+            return
+        for path, info in sorted(files, key=lambda item: item[1].st_mtime):
             if total <= max_bytes:
                 break
-            total -= path.stat().st_size
-            path.unlink()  # Only derivative response cache; committed DB data remains.
+            total -= info.st_size
+            Path(path).unlink()  # Only derivative response cache; committed DB data remains.
 
 
 @contextmanager
