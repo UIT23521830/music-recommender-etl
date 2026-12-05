@@ -1,0 +1,55 @@
+# ListenBrainz + MusicBrainz ETL
+
+Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
+
+## Chạy trên Colab
+
+[Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/vietnamese-music-etl/blob/feat/listenbrainz-cloud/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](docs/CLOUD.md)
+
+Chọn CPU. Mã nguồn ở GitHub; database hoạt động ở VM Colab; checkpoint nén nằm trên Drive riêng. Mỗi phiên mặc định 4 giờ, backup và in tiến độ mỗi 3 phút, giữ hai generation. Cần tự cấp quyền Drive và dừng lượt chạy Windows trước khi chuyển checkpoint mới nhất. Colab có thể kết thúc phiên; chương trình không giữ phiên hoặc vượt giới hạn dịch vụ.
+
+## Luồng dữ liệu
+
+```mermaid
+flowchart LR
+  F[Feedback dump công khai] --> P[Xét hồ sơ và love]
+  P --> S[Quét Spark TAR qua HTTP Range]
+  S --> D[(SQLite và cursor giao dịch)]
+  D --> M[MusicBrainz metadata và kiểm tra mapping]
+  M --> E[JSONL và manifest SHA-256]
+  D --> B[Online backup, gzip, Drive riêng]
+  B --> D
+```
+
+- Snapshot nguồn được ghim bằng URL, kích thước và ETag/Last-Modified. Không tải full TAR khoảng 245 GiB về ổ.
+- Batches và cursor được commit cùng transaction; có khóa chống trùng sự kiện và một writer cho mỗi state local.
+- Trang xác minh MusicBrainz HTTP 200 được giữ là lỗi truy cập tạm thời, không coi user thiếu dữ liệu. Có nghỉ trước khi thử lại và không giải bước xác minh.
+- Metadata thiếu hoặc mapping mâu thuẫn có trạng thái rõ ràng; không tự bịa tuổi, thể loại hay ngày phát hành.
+- State mặc định tối đa 4 GiB; SQLite 2 GiB; dự trữ ổ local 5 GiB; cache API LRU 128 MiB. Chạm ngưỡng sẽ dừng có checkpoint. Không cam kết toàn bộ nguồn vừa trong hạn mức này.
+- Backup online giữ các bảng dữ liệu, cursor và provenance, bỏ cache và export suy ra. Restore kiểm tra checksum, thử bản trước nếu bản mới hỏng và không ghi đè database đã tồn tại. Export được sinh lại từ database sau restore.
+
+## Chạy local
+
+Python 3.11 trở lên. Trong thư mục `listenbrainz`:
+
+```text
+python -m pip install -r requirements.txt
+python -X utf8 -B run_tests.py
+python -X utf8 -B pipeline.py run --state state
+```
+
+Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. Lệnh `run` tiếp tục state hiện có. `scan` chỉ là phần trăm duyệt dump lượt nghe; `eligible` là cổng sơ bộ; `qualified` chỉ được tính sau làm sạch.
+
+## Điều kiện và đầu ra
+
+Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country công khai; trên 500 lượt nghe đầy đủ; khoảng từ lượt đầu đến lượt cuối giữ lại trên 60 ngày; ít nhất hai bài love riêng biệt với metadata cần thiết. Không yêu cầu 60 ngày hoạt động khác nhau. Thông tin công khai là dữ liệu tự khai/cộng đồng, không phải xác minh danh tính.
+
+`state/LATEST.json` trỏ đến generation đã kiểm tra gồm `users.jsonl`, `listens.jsonl`, `feedback.jsonl`, `recordings.jsonl`, `artists.jsonl`, `users-all-candidates.jsonl`, `listens-all-mapped.jsonl` và manifest. All-mapped vẫn chứa các bản ghi có cờ thiếu metadata; dùng tập nghiêm ngặt khi cần dữ liệu đủ trường. Không bảo đảm nguồn có đủ 1.000 user đạt toàn bộ điều kiện.
+
+## Kiểm thử và phạm vi
+
+GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 45 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
+
+Không commit `state`, SQLite, checkpoint nén, cache, log hoặc dữ liệu người nghe. Kiểm tra điều kiện sử dụng của từng nguồn trước khi phân phối dataset.
+
+[ListenBrainz dumps](https://listenbrainz.readthedocs.io/en/latest/users/listenbrainz-dumps.html) · [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API) · [Giới hạn Colab](https://research.google.com/colaboratory/faq.html) · [Giới hạn Actions](https://docs.github.com/en/actions/reference/limits)

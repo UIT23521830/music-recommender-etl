@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+state/
+smoke-state/
+test-results/
+*.sqlite3
+*.sqlite3-journal
+*.part
+transfer-checkpoint/
+private-backups/
+*.sqlite3.gz
+.ipynb_checkpoints/

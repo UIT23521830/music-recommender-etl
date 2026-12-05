@@ -1,4 +1,12 @@
-# Pipeline dữ liệu nhạc Việt và người nghe MLHD+
+# Music recommendation data pipelines
+
+Repo gồm hai pipeline:
+
+- **[ListenBrainz + MusicBrainz](listenbrainz/README.md):** lịch sử nghe nhiều quốc gia, love, hồ sơ công khai, checkpoint và notebook Colab/Drive. [Mở Colab](https://colab.research.google.com/github/UIT23521830/vietnamese-music-etl/blob/feat/listenbrainz-cloud/listenbrainz/notebooks/listenbrainz_colab.ipynb).
+- **MLHD+ ở gốc repo:** pipeline lịch sử Last.fm và danh mục nhạc Việt trước đây, mô tả bên dưới. Hai pipeline dùng nguồn/checkpoint khác nhau.
+
+## Pipeline MLHD+ và danh mục nhạc Việt
+
 
 Pipeline tạo danh mục bản thu nhạc Việt và lịch sử nghe có thể nối với danh mục bằng `recording_mbid`. Nguồn gồm lịch sử nghe MLHD+, hồ sơ MLHD của McGill và metadata MusicBrainz.
 

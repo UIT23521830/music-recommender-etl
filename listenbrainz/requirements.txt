@@ -1,0 +1,5 @@
+# Versions present during the verified Windows/Python 3.13 test run.
+requests==2.34.2
+beautifulsoup4==4.13.3
+pyarrow==20.0.0
+zstandard==0.25.0

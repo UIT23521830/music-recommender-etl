@@ -1,0 +1,238 @@
+"""Discover love-positive public accounts, then verify profile and numeric identity."""
+
+from collections import Counter
+from datetime import datetime, timezone
+import json
+import re
+import tarfile
+from urllib.parse import quote, urljoin
+
+from bs4 import BeautifulSoup
+import requests
+import zstandard
+
+from .dump import download_feedback
+from .io import MIB, utcnow
+
+
+LB = "https://api.listenbrainz.org/1"
+MB = "https://musicbrainz.org/ws/2"
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+class ProfileAccessTemporarilyUnavailable(requests.RequestException):
+    """A verification interstitial is neither a profile nor missing user data."""
+
+
+def valid_id(value):
+    return value.lower() if isinstance(value, str) and UUID.fullmatch(value) else None
+
+
+def timestamp(value):
+    if isinstance(value, bool):
+        raise ValueError("Boolean timestamp")
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, datetime):
+        return int(value.replace(tzinfo=timezone.utc).timestamp()) if value.tzinfo is None else int(value.timestamp())
+    if isinstance(value, str):
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    raise ValueError("Unsupported timestamp")
+
+
+def seed_users(state, http, source, max_feedback_mib=256, max_lines=None):
+    if state.get("feedback_seed_done"):
+        return True
+    state.snapshot("feedback_download", status="running")
+    path, digest = download_feedback(http, source, state.root, state.progress, max_feedback_mib * MIB)
+    state.snapshot("feedback_users")
+    cursor = state.get("feedback_seed_cursor", 0)
+    ordinal, pending = 0, Counter()
+
+    def commit():
+        with state.transaction(8 * MIB):
+            state.db.executemany("INSERT INTO users(name,seed_count) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET seed_count=seed_count+excluded.seed_count", pending.items())
+            state.set("feedback_seed_cursor", ordinal)
+            state.set("feedback_source_sha256", digest)
+            if pending:
+                state.bump_revision()
+        pending.clear()
+        state.snapshot("feedback_users", feedback_rows_read=ordinal)
+
+    with path.open("rb") as raw, zstandard.ZstdDecompressor(max_window_size=128 * MIB).stream_reader(raw) as decompressed:
+        with tarfile.open(fileobj=decompressed, mode="r|") as archive:
+            for member in archive:
+                if not member.isfile() or not member.name.endswith(".json"):
+                    continue
+                stream = archive.extractfile(member)
+                while True:
+                    line = stream.readline(64 * 1024 + 1)
+                    if not line:
+                        break
+                    if len(line) > 64 * 1024:
+                        raise ValueError("Feedback row exceeds 64 KiB")
+                    if not line.strip():
+                        continue
+                    ordinal += 1
+                    if ordinal <= cursor:
+                        if ordinal % 5000 == 0:
+                            state.progress(feedback_resume_skipped_rows=ordinal)
+                        continue
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or "user_name" not in row or "feedback" not in row:
+                        raise ValueError("Unsupported feedback dump schema; checkpoint preserved")
+                    name = row["user_name"]
+                    if row["feedback"] == 1 and isinstance(name, str) and 0 < len(name) <= 255:
+                        pending[name] += 1
+                    if ordinal % 5000 == 0:
+                        commit()
+                    state.progress(feedback_rows_read=ordinal)
+                    if max_lines and ordinal - cursor >= max_lines:
+                        commit()
+                        state.snapshot("feedback_users", status="bounded_stop")
+                        return False
+    commit()
+    with state.transaction(8 * MIB):
+        state.set("feedback_seed_done", True)
+    path.unlink()  # Checksum, usernames and cursor are committed before cleanup.
+    state.snapshot("feedback_users", feedback_rows_read=ordinal)
+    return True
+
+
+def parse_profile(html, url):
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(" ", strip=True).casefold() if soup.title else ""
+    if title == "verifying your browser":
+        raise ProfileAccessTemporarilyUnavailable(
+            f"MusicBrainz requested browser verification for {url}; account remains pending. "
+            "Wait before retrying; if it persists, check access manually in a browser."
+        )
+    table = soup.select_one("table.profileinfo")
+    if table is None:
+        raise ValueError("MusicBrainz profile layout changed or response is not a profile")
+    fields, places = {}, []
+    for row in table.select("tr"):
+        heading, value = row.find("th"), row.find("td")
+        if heading is None or value is None:
+            continue
+        key = heading.get_text(" ", strip=True).rstrip(":").casefold()
+        if key in ("age", "gender", "location"):
+            fields[key] = value.get_text(" ", strip=True)
+        if key == "location":
+            places = [urljoin(url, a["href"]) for a in value.select("a[href]")]
+    age = int(fields["age"]) if re.fullmatch(r"\d{1,3}", fields.get("age", "")) else None
+    gender = fields.get("gender")
+    if gender and gender.casefold() in ("not specified", "unknown", "n/a", "none", "-"):
+        gender = None
+    return {"age": age, "gender": gender, "location_links": places}
+
+
+def prepare_profiles(state, http, max_users=None):
+    if state.get("profiles_done"):
+        return True
+    state.snapshot("profiles", status="running")
+    checked = 0
+    while True:
+        user = state.db.execute("SELECT name FROM users WHERE status='pending' AND seed_count>=2 ORDER BY name LIMIT 1").fetchone()
+        if user is None:
+            with state.transaction(8 * MIB):
+                state.db.execute("UPDATE users SET status='insufficient_seed_feedback' WHERE status='pending' AND seed_count<2")
+                state.set("profiles_done", True)
+                state.bump_revision()
+            state.snapshot("profiles")
+            return True
+        name = user["name"]
+        state.progress(force=True, current_user=name)
+        data = {"user_id": name, "checked_at_utc": utcnow(), "sources": []}
+        status, numeric = "ineligible", None
+        try:
+            count, source = http.cached(f"{LB}/user/{quote(name, safe='')}/listen-count")
+            data["sources"].append(source)
+            data["api_listen_count"] = count["payload"]["count"]
+            if not isinstance(data["api_listen_count"], int):
+                raise ValueError("Invalid API listen count schema")
+            if data["api_listen_count"] <= 500:
+                data["reason"] = "api_listen_count_not_over_500"
+            else:
+                profile_url = "https://musicbrainz.org/user/" + quote(name, safe="")
+                html, source = http.cached(profile_url, text=True, max_bytes=1_000_000)
+                data["sources"].append(source)
+                try:
+                    profile = parse_profile(html, profile_url)
+                except ProfileAccessTemporarilyUnavailable:
+                    # HTTP 200 can contain a verification page. Do not reuse it
+                    # forever on resume, skip the user, or try to solve it.
+                    http.invalidate_cached(profile_url)
+                    raise
+                data.update(profile)
+                data["profile_url"] = profile_url
+                data["profile_observed_at_utc"] = source["fetched_at_utc"]
+                if profile["age"] is None or not profile["gender"] or not profile["location_links"]:
+                    data["reason"] = "public_demographic_field_missing"
+                else:
+                    area_id = valid_id(profile["location_links"][-1].rstrip("/").split("/")[-1])
+                    if not area_id:
+                        raise ValueError("Profile country link is not an area MBID")
+                    area, source = http.cached(f"{MB}/area/{area_id}", {"fmt": "json"})
+                    data["sources"].append(source)
+                    data["country"] = (area.get("iso-3166-1-codes") or [None])[0]
+                    data["country_area_mbid"] = area["id"]
+                    if not data["country"]:
+                        data["reason"] = "country_unresolved"
+                    else:
+                        # This POST is a read-only public frontend data route, verified
+                        # against the upstream profile/stats handler. It changes no data.
+                        identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method="POST")
+                        data["sources"].append(source)
+                        account = identity["user"]
+                        if account["name"].casefold() != name.casefold() or not isinstance(account["id"], int) or account["id"] <= 0:
+                            raise ValueError("Numeric account identity did not match username")
+                        numeric = account["id"]
+                        data["listenbrainz_numeric_id"] = numeric
+                        data["identity_evidence"] = {"username": account["name"], "numeric_id": numeric, "source": source}
+                        offset, loved = 0, set()
+                        while True:
+                            page, source = http.cached(f"{LB}/feedback/user/{quote(name, safe='')}/get-feedback", {"score": 1, "count": 100, "offset": offset, "metadata": "true"})
+                            data["sources"].append(source)
+                            rows = page.get("feedback", [])
+                            if not isinstance(page.get("total_count"), int) or not isinstance(rows, list):
+                                raise ValueError("Feedback schema changed")
+                            with state.transaction(8 * MIB):
+                                for item in rows:
+                                    owner = item.get("user_id")
+                                    if owner is not None and not ((isinstance(owner, str) and owner.casefold() == name.casefold()) or (isinstance(owner, int) and not isinstance(owner, bool) and owner == numeric)):
+                                        raise ValueError("Feedback owner did not match the requested account")
+                                    if item.get("score") != 1:
+                                        continue
+                                    mid, msid = valid_id(item.get("recording_mbid")), valid_id(item.get("recording_msid"))
+                                    if not mid and not msid:
+                                        continue
+                                    ident = "mbid:" + mid if mid else "msid:" + msid
+                                    created = timestamp(item["created"])
+                                    state.db.execute("INSERT INTO feedback VALUES (?,?,?,?,?,?,?) ON CONFLICT(name,ident) DO UPDATE SET data=excluded.data,created=excluded.created,recording_msid=excluded.recording_msid", (name, ident, mid, msid, 1, created, json.dumps({**item, "source": source}, ensure_ascii=False)))
+                                    if mid:
+                                        loved.add(mid)
+                                state.bump_revision()
+                            offset += len(rows)
+                            if offset >= page["total_count"]:
+                                break
+                            if not rows:
+                                raise ValueError("Feedback pagination stopped before total_count")
+                        data["distinct_loved_recordings_with_mbid"] = len(loved)
+                        status = "eligible" if len(loved) >= 2 else "ineligible"
+                        data["reason"] = "profile_and_love_gate_passed" if status == "eligible" else "fewer_than_two_distinct_mapped_loves"
+                        data["gender"] = data["gender"].casefold()
+        except requests.HTTPError as error:
+            if error.response is None or error.response.status_code not in (404, 410):
+                raise
+            status = "unavailable"
+            data["reason"] = f"public_account_or_profile_http_{error.response.status_code}"
+        with state.transaction(8 * MIB):
+            state.db.execute("UPDATE users SET status=?,numeric_id=?,data=? WHERE name=?", (status, numeric, json.dumps(data, ensure_ascii=False), name))
+            state.bump_revision()
+        http.prune_cache()
+        state.snapshot("profiles", current_user=name)
+        checked += 1
+        if max_users and checked >= max_users:
+            state.snapshot("profiles", status="bounded_stop")
+            return False
