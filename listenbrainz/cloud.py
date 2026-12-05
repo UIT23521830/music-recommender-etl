@@ -268,7 +268,7 @@ def ready(state):
         return False
 
 
-def report_progress(state, store, checkpoint=None, *, event="progress", session_code=None):
+def report_progress(state, store, checkpoint=None, *, event="progress", session_code=None, persist=True):
     """A compact display snapshot; never queries or mutates the collection DB."""
     view = {}
     path = Path(state) / "progress.json"
@@ -289,19 +289,22 @@ def report_progress(state, store, checkpoint=None, *, event="progress", session_
               "saved_profiles": checkpoint.get("profiles_checked") if checkpoint else None,
               "session_code": session_code}
     print(json.dumps(report, ensure_ascii=False), flush=True)
-    try:
-        atomic_json(Path(store) / "SESSION_STATUS.json", report)
-    except OSError:
-        print("Could not save the display status; consult the verified checkpoint and console output.", flush=True)
+    if persist:
+        try:
+            atomic_json(Path(store) / "SESSION_STATUS.json", report)
+        except OSError:
+            print("Could not save the display status; consult the verified checkpoint and console output.", flush=True)
     return report
 
 
 def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
-                max_store_bytes=4 * GIB, command=None):
+                max_store_bytes=4 * GIB, command=None, storage_check=None):
     """Run interactively on a VM; periodic private backup and bounded retries."""
     state, store = Path(state).resolve(), Path(store).resolve()
     if hours <= 0 or interval <= 0 or progress_interval <= 0:
         raise ValueError("Session duration, checkpoint and progress intervals must be positive")
+    if storage_check:
+        storage_check()
     state.mkdir(parents=True, exist_ok=True)
     last_saved = None
     if not (state / "state.sqlite3").exists() and records(store):
@@ -312,16 +315,32 @@ def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
         backup_due = report_due = next_start = 0
         retries, child, session_code, problem = 0, None, 0, None
         command = command or [sys.executable, "-X", "utf8", "-B", str(ROOT / "pipeline.py"), "run", "--state", str(state)]
+        def save():
+            if storage_check:
+                storage_check()
+            return snapshot(state, store, max_store_bytes)
+
+        def report(event, code=None):
+            persist = True
+            if storage_check:
+                try:
+                    storage_check()
+                except OSError:
+                    persist = False
+            return report_progress(state, store, last_saved, event=event, session_code=code, persist=persist)
+
         try:
             while time.monotonic() < deadline:
                 now = time.monotonic()
                 if now >= backup_due and ready(state):
-                    last_saved = snapshot(state, store, max_store_bytes)
+                    last_saved = save()
                     backup_due = time.monotonic() + interval
                 if now >= report_due:
-                    report_progress(state, store, last_saved, event="progress")
+                    report("progress")
                     report_due = time.monotonic() + progress_interval
                 if child is None and now >= next_start:
+                    if storage_check:
+                        storage_check()
                     # Reject an orphan/second collector instead of starting a
                     # second writer on the same state after a kernel restart.
                     with writer_lock(state):
@@ -349,14 +368,14 @@ def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
                 if child is not None:
                     stop_child(child)
                 if ready(state):
-                    last_saved = snapshot(state, store, max_store_bytes)
+                    last_saved = save()
             except BaseException:
                 print("Final checkpoint could not be saved. Collection stopped; retain and restore the last successful checkpoint.", flush=True)
                 if problem is None:
                     session_code = 1
                     raise
             finally:
-                report_progress(state, store, last_saved, event="session_end", session_code=session_code)
+                report("session_end", session_code)
 
 
 def main(argv=None):

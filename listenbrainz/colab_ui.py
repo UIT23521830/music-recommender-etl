@@ -1,5 +1,6 @@
 """Small Colab UI boundary; core backup/restore does not depend on Google APIs."""
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -74,9 +75,21 @@ def save_completed_results(state, store, max_results_bytes=4 * GIB):
     return destination
 
 
+def require_drive_mounted(store):
+    mount = Path("/content/drive").resolve()
+    if Path(store).resolve().is_relative_to(mount) and not os.path.ismount(mount):
+        raise OSError("Google Drive is not mounted; stopping instead of saving into a local folder")
+
+
 def run(state, store, *, hours=4):
+    if not (Path(state) / "state.sqlite3").is_file() and not cloud.records(store):
+        raise ValueError("Chưa có checkpoint hợp lệ để tiếp tục. Chạy ô Drive và chọn ZIP trước; chưa bắt đầu thu thập.")
+    require_drive_mounted(store)
+    if not (Path(state) / "state.sqlite3").is_file():
+        cloud.restore(store, state)
     try:
-        code = cloud.run_session(state, store, hours=hours, interval=180, progress_interval=600)
+        code = cloud.run_session(state, store, hours=hours, interval=180, progress_interval=600,
+                                 storage_check=lambda: require_drive_mounted(store))
     except KeyboardInterrupt:
         print("Đã nhận lệnh dừng. Xem last_saved_at_utc để biết bản sao lưu thành công gần nhất.")
         return 130

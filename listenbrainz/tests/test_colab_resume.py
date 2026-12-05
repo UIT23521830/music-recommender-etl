@@ -193,6 +193,33 @@ class ColabResumeTests(Isolated):
         self.assertEqual(run.call_args.kwargs["interval"], 180)
         self.assertEqual(run.call_args.kwargs["progress_interval"], 600)
 
+    def test_cancelled_initial_upload_cannot_start_an_empty_collection(self):
+        with self.assertRaises(ValueError):
+            colab_ui.prepare_store(self.root / "empty-vm", self.store, lambda: {})
+        with mock.patch.object(cloud, "run_session") as launch, self.assertRaises(ValueError):
+            colab_ui.run(self.root / "empty-vm", self.store)
+        launch.assert_not_called()
+
+    def test_unmounted_drive_stops_and_never_writes_to_a_fake_mount(self):
+        item = cloud.snapshot(self.active, self.store)
+        healthy = [True]
+        def guard():
+            if not healthy[0]:
+                raise OSError("fixture Drive unmounted")
+        def sleep(seconds):
+            healthy[0] = False
+        child = mock.Mock()
+        child.poll.return_value = None
+        with mock.patch.object(cloud.subprocess, "Popen", return_value=child), \
+             mock.patch.object(cloud, "stop_child") as stop, \
+             mock.patch.object(cloud.time, "sleep", side_effect=sleep), \
+             mock.patch.object(cloud, "report_progress") as report, self.assertRaises(OSError):
+            cloud.run_session(self.active, self.store, interval=0.001, storage_check=guard)
+        stop.assert_called_once_with(child)
+        self.assertFalse(report.call_args.kwargs["persist"])
+        self.assertTrue(cloud.records(self.store))
+        cloud.restore(self.store, self.root / "after-unmount")
+
     def test_output_copy_is_verified_idempotent_and_repairs_partial_copy(self):
         fixtures.ExportTests.fixture_dataset(self)
         export.publish(self.state)
