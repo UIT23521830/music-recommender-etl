@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "listenbrainz-recommender-etl"
-description = "Resumable, bounded-disk ListenBrainz and MusicBrainz ETL"
+description = "Resumable ETL for global music recommendation data with ListenBrainz and MusicBrainz"
 readme = "README.md"
 requires-python = ">=3.11"
 dynamic = ["version", "dependencies"]
@@ -15,7 +15,7 @@ colab-hub = [
 ]
 
 [project.urls]
-Repository = "https://github.com/UIT23521830/vietnamese-music-etl"
+Repository = "https://github.com/UIT23521830/music-recommender-etl"
 
 [project.scripts]
 listenbrainz-etl = "pipeline:main"

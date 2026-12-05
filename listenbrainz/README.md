@@ -1,4 +1,4 @@
-# ListenBrainz + MusicBrainz ETL
+# Music Recommender ETL
 
 Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
 
@@ -19,7 +19,7 @@ listenbrainz/
 
 ## Chạy trên Colab
 
-[Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/vietnamese-music-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](docs/CLOUD.md)
+[Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](docs/CLOUD.md)
 
 Chọn CPU. Mã nguồn ở GitHub; database hoạt động ở VM Colab; checkpoint nén nằm trên Drive riêng. Mỗi phiên mặc định 4 giờ, backup và in tiến độ mỗi 3 phút, giữ hai generation. Cần tự cấp quyền Drive và dừng lượt chạy Windows trước khi chuyển checkpoint mới nhất. Colab có thể kết thúc phiên; chương trình không giữ phiên hoặc vượt giới hạn dịch vụ.
 
