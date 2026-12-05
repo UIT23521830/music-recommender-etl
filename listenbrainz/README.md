@@ -9,6 +9,7 @@ listenbrainz/
   pyproject.toml        # Package, dependencies, CLI entrypoints
   pipeline.py          # Điều phối ETL local
   cloud.py             # Phiên có giới hạn và backup/restore
+  colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   lb_etl/              # I/O, state, profiles, scan, metadata, export
   configs/             # Cấu hình mẫu, không chứa key
   notebooks/           # Notebook Colab
@@ -21,7 +22,7 @@ listenbrainz/
 
 [Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](docs/CLOUD.md)
 
-Chọn CPU. Mã nguồn ở GitHub; database hoạt động ở VM Colab; checkpoint nén nằm trên Drive riêng. Mỗi phiên mặc định 4 giờ, backup và in tiến độ mỗi 3 phút, giữ hai generation. Cần tự cấp quyền Drive và dừng lượt chạy Windows trước khi chuyển checkpoint mới nhất. Colab có thể kết thúc phiên; chương trình không giữ phiên hoặc vượt giới hạn dịch vụ.
+Chọn CPU, bấm **Runtime → Run all**, cấp quyền Drive và lần đầu chọn `checkpoint-colab.zip` riêng đã chuẩn bị. Notebook tự kiểm tra và lưu checkpoint vào Drive, rồi chạy tiếp. Lần sau tự dùng checkpoint trên Drive, không nhập lại bản Windows cũ. Mỗi phiên mặc định 4 giờ; backup khoảng 3 phút/lần, in tiến độ khoảng 10 phút/lần và giữ hai generation. Cần dừng Windows trước khi chuyển. Colab có thể kết thúc phiên; chương trình không giữ phiên hoặc vượt giới hạn dịch vụ.
 
 ## Luồng dữ liệu
 
@@ -41,7 +42,7 @@ flowchart LR
 - Trang xác minh MusicBrainz HTTP 200 được giữ là lỗi truy cập tạm thời, không coi user thiếu dữ liệu. Có nghỉ trước khi thử lại và không giải bước xác minh.
 - Metadata thiếu hoặc mapping mâu thuẫn có trạng thái rõ ràng; không tự bịa tuổi, thể loại hay ngày phát hành.
 - State mặc định tối đa 4 GiB; SQLite 2 GiB; dự trữ ổ local 5 GiB; cache API 128 MiB, dọn phản hồi có thời gian file cũ nhất trước. Chạm ngưỡng sẽ dừng có checkpoint. Không cam kết toàn bộ nguồn vừa trong hạn mức này.
-- Backup online giữ các bảng dữ liệu, cursor và provenance, bỏ cache và export suy ra. Restore kiểm tra checksum, thử bản trước nếu bản mới hỏng và không ghi đè database đã tồn tại. Export được sinh lại từ database sau restore.
+- Backup online giữ các bảng dữ liệu, cursor và provenance, bỏ cache và export suy ra. Nén local, copy `.part` rồi đọc lại kiểm tra SHA-256 trước khi công bố trên Drive. Restore thử bản trước nếu bản mới hỏng và không ghi đè database đã tồn tại. Mất VM chỉ khôi phục được bản đã lưu thành công gần nhất. Export được sinh lại từ database sau restore và tự kiểm tra/copy lên Drive khi hoàn thành.
 
 ## Chạy local
 
@@ -69,9 +70,9 @@ Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country côn
 
 ## Kiểm thử và phạm vi
 
-[Đánh giá colab-cli-hub](docs/COLAB_CLI_HUB.md): đã đọc client và chạy kiểm thử giả lập; chưa kết nối broker, cấp máy hoặc dùng key. Chức năng lưu Drive của dịch vụ được mô tả trả link công khai, nên cần kiểm tra chế độ riêng tư bằng fixture trước khi đưa dữ liệu người nghe vào.
+[Đánh giá colab-cli-hub](docs/COLAB_CLI_HUB.md): đã đọc client và chạy kiểm thử giả lập; chưa thử vòng đời VM và lưu checkpoint qua broker. Chức năng lưu Drive của dịch vụ được mô tả trả link công khai, nên cần kiểm tra chế độ riêng tư bằng fixture trước khi đưa dữ liệu người nghe vào. Notebook ở đây dùng tài khoản Google và Drive riêng của người chạy, không dùng broker.
 
-GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 57 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback, quota và đối chiếu bản tối ưu với thuật toán cũ. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
+GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Kiểm thử bao gồm rollback, retry, checkpoint/cursor, xuất atomic, backup/restore, fallback, quota, ZIP nhập lần đầu, mất VM đột ngột, lịch save/report riêng và đối chiếu bản tối ưu với thuật toán cũ. Kiểm thử local không chứng minh đã chạy thành công trên tài khoản Colab/Drive thật hoặc quét hết full dump.
 
 Không commit `state`, SQLite, checkpoint nén, cache, log hoặc dữ liệu người nghe. Kiểm tra điều kiện sử dụng của từng nguồn trước khi phân phối dataset.
 

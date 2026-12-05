@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
@@ -17,6 +17,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import uuid
+import zipfile
 
 from lb_etl.io import GIB, MIB, CapacityError, atomic_json, writer_lock
 
@@ -36,9 +37,9 @@ def digest(path):
 def records(store):
     result = []
     for marker in Path(store).glob("checkpoint-*.json"):
-        if not NAME.fullmatch(marker.stem) or marker.stat().st_size > 16384:
-            continue
         try:
+            if not NAME.fullmatch(marker.stem) or marker.stat().st_size > 16384:
+                continue
             item = json.loads(marker.read_text(encoding="utf-8"))
             if item["id"] != marker.stem or item["file"] != marker.stem + ".sqlite3.gz":
                 continue
@@ -75,10 +76,14 @@ def snapshot(state, store, max_store_bytes=4 * GIB):
     check_space(store, needed)
     token = "checkpoint-" + uuid.uuid4().hex
     packed = store / (token + ".sqlite3.gz")
+    partial = store / (token + ".sqlite3.gz.part")
     marker = store / (token + ".json")
     with TemporaryDirectory(prefix="lb-checkpoint-") as scratch:
-        check_space(scratch, needed)
+        # Stage compression locally, so the expected digest is independent of
+        # what a mounted/network filesystem returns after the copy.
+        check_space(scratch, 2 * needed)
         copy = Path(scratch) / "snapshot.sqlite3"
+        local_packed = Path(scratch) / "snapshot.sqlite3.gz"
         deadline = time.monotonic() + 90
 
         def progress(status, remaining, total):
@@ -92,16 +97,27 @@ def snapshot(state, store, max_store_bytes=4 * GIB):
                     raise ValueError("SQLite backup did not pass quick_check")
                 checked = target.execute("SELECT COUNT(*) FROM users WHERE status!='pending'").fetchone()[0]
         try:
-            with copy.open("rb") as source, gzip.open(packed, "wb", compresslevel=3) as target:
+            with copy.open("rb") as source, gzip.open(local_packed, "wb", compresslevel=3) as target:
                 shutil.copyfileobj(source, target, MIB)
+            expected = digest(local_packed)
+            if local_packed.stat().st_size > needed:
+                raise CapacityError("Compressed checkpoint exceeded reserved space")
+            with local_packed.open("rb") as source, partial.open("xb") as target:
+                shutil.copyfileobj(source, target, MIB)
+                target.flush()
+                os.fsync(target.fileno())
+            if partial.stat().st_size != local_packed.stat().st_size or digest(partial) != expected:
+                raise ValueError("Checkpoint read-back failed; previous checkpoint is preserved")
+            os.replace(partial, packed)
             item = {"version": 1, "id": token, "file": packed.name,
                     "created_at_utc": datetime.now(timezone.utc).isoformat(),
-                    "bytes": packed.stat().st_size, "sha256": digest(packed),
+                    "bytes": packed.stat().st_size, "sha256": expected,
                     "database_bytes": copy.stat().st_size, "database_sha256": digest(copy),
                     "profiles_checked": checked, "scope": "Database, cursors and provenance; excludes HTTP cache and derived exports"}
             atomic_json(marker, item)
             atomic_json(store / "LATEST_CHECKPOINT.json", item)
         except BaseException:
+            partial.unlink(missing_ok=True)
             if not marker.exists():
                 packed.unlink(missing_ok=True)
             raise
@@ -109,6 +125,80 @@ def snapshot(state, store, max_store_bytes=4 * GIB):
     for old in records(store)[2:]:
         (store / old["file"]).unlink(missing_ok=True)
         (store / (old["id"] + ".json")).unlink(missing_ok=True)
+    return item
+
+
+def import_bundle(bundle, store, max_store_bytes=4 * GIB):
+    """Validate a two-file ZIP locally before publishing it to private storage."""
+    bundle, store = Path(bundle).resolve(), Path(store).resolve()
+    if not 0 < bundle.stat().st_size <= 256 * MIB:
+        raise ValueError("Upload bundle must be at most 256 MiB; copy larger checkpoint pairs directly to Drive")
+    store.mkdir(parents=True, exist_ok=True)
+    # A newer cloud checkpoint always wins over an old Windows upload.
+    if records(store):
+        raise FileExistsError("Checkpoint storage already has generations; resume them instead of importing an older bundle")
+    with zipfile.ZipFile(bundle) as archive, TemporaryDirectory(prefix="lb-import-") as scratch:
+        names = archive.namelist()
+        markers = [name for name in names if re.fullmatch(r"checkpoint-[0-9a-f]{32}\.json", name)]
+        if len(names) != 2 or len(set(names)) != 2 or len(markers) != 1:
+            raise ValueError("Bundle must contain one checkpoint JSON and its compressed database, with no directories")
+        marker = markers[0]
+        if archive.getinfo(marker).file_size > 16384:
+            raise ValueError("Checkpoint marker is too large")
+        item = json.loads(archive.read(marker))
+        if not isinstance(item, dict) or item.get("id") != marker[:-5] or item.get("file") != marker[:-5] + ".sqlite3.gz":
+            raise ValueError("Checkpoint identity mismatch")
+        if set(names) != {marker, item["file"]}:
+            raise ValueError("Unexpected ZIP members")
+        if type(item.get("bytes")) is not int or not 0 < item["bytes"] <= 2 * GIB + MIB:
+            raise ValueError("Invalid compressed checkpoint length")
+        if type(item.get("database_bytes")) is not int or not 0 < item["database_bytes"] <= 2 * GIB:
+            raise ValueError("Invalid database length")
+        if archive.getinfo(item["file"]).file_size != item["bytes"]:
+            raise ValueError("ZIP length disagrees with checkpoint")
+        check_space(scratch, item["bytes"] + item["database_bytes"] + MIB)
+        staged = Path(scratch) / "checkpoint"
+        staged.mkdir()
+        (staged / marker).write_bytes(archive.read(marker))
+        total = 0
+        with archive.open(item["file"]) as source, (staged / item["file"]).open("xb") as target:
+            for block in iter(lambda: source.read(MIB), b""):
+                total += len(block)
+                if total > item["bytes"]:
+                    raise ValueError("ZIP member expanded beyond declared checkpoint length")
+                target.write(block)
+        if total != item["bytes"]:
+            raise ValueError("Truncated checkpoint in ZIP")
+        verified = restore(staged, Path(scratch) / "restored")
+        if verified["id"] != item["id"]:
+            raise ValueError("Restored the wrong checkpoint")
+        used = sum(p.stat().st_size for p in store.rglob("*") if p.is_file())
+        if used + item["bytes"] + MIB > max_store_bytes:
+            raise CapacityError("Checkpoint store budget reached; import was not published")
+        check_space(store, item["bytes"] + MIB)
+        destination = store / item["file"]
+        partial = store / (item["file"] + ".part")
+        published = created_partial = False
+        try:
+            if destination.exists() or partial.exists() or (store / marker).exists():
+                raise FileExistsError("Import destination already exists")
+            with (staged / item["file"]).open("rb") as source, partial.open("xb") as target:
+                created_partial = True
+                shutil.copyfileobj(source, target, MIB)
+                target.flush()
+                os.fsync(target.fileno())
+            if digest(partial) != item["sha256"]:
+                raise ValueError("Drive read-back differs from verified input")
+            os.replace(partial, destination)
+            published = True
+            atomic_json(store / marker, item)
+            atomic_json(store / "LATEST_CHECKPOINT.json", item)
+        except BaseException:
+            if created_partial:
+                partial.unlink(missing_ok=True)
+            if published and not (store / marker).exists():
+                destination.unlink(missing_ok=True)
+            raise
     return item
 
 
@@ -178,50 +268,95 @@ def ready(state):
         return False
 
 
-def run_session(state, store, *, hours=4, interval=180, max_store_bytes=4 * GIB,
-                command=None):
+def report_progress(state, store, checkpoint=None, *, event="progress", session_code=None):
+    """A compact display snapshot; never queries or mutates the collection DB."""
+    view = {}
+    path = Path(state) / "progress.json"
+    try:
+        if path.stat().st_size <= 256 * 1024:
+            view = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        pass
+    report = {"time_vn": datetime.now(timezone(timedelta(hours=7))).strftime("%d/%m %H:%M:%S"),
+              "event": event, "status": view.get("status", "starting"), "phase": view.get("phase", "initializing"),
+              "profiles": f"{view.get('users_checked', 0)}/{view.get('users_discovered', 0)}",
+              "eligible": view.get("users_profile_eligible", 0),
+              "listens": view.get("listens_stored", 0), "scan_percent": view.get("scan_percent", 0),
+              "recordings": f"{view.get('recordings_checked', 0)}/{view.get('recordings_total', 0)}",
+              "artists": f"{view.get('artists_checked', 0)}/{view.get('artists_total', 0)}",
+              "source_progress_updated_at_utc": view.get("updated_at_utc"),
+              "last_saved_at_utc": checkpoint.get("created_at_utc") if checkpoint else None,
+              "saved_profiles": checkpoint.get("profiles_checked") if checkpoint else None,
+              "session_code": session_code}
+    print(json.dumps(report, ensure_ascii=False), flush=True)
+    try:
+        atomic_json(Path(store) / "SESSION_STATUS.json", report)
+    except OSError:
+        print("Could not save the display status; consult the verified checkpoint and console output.", flush=True)
+    return report
+
+
+def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
+                max_store_bytes=4 * GIB, command=None):
     """Run interactively on a VM; periodic private backup and bounded retries."""
     state, store = Path(state).resolve(), Path(store).resolve()
-    if hours <= 0 or interval <= 0:
-        raise ValueError("Session duration and checkpoint interval must be positive")
+    if hours <= 0 or interval <= 0 or progress_interval <= 0:
+        raise ValueError("Session duration, checkpoint and progress intervals must be positive")
     state.mkdir(parents=True, exist_ok=True)
+    last_saved = None
     if not (state / "state.sqlite3").exists() and records(store):
-        restore(store, state)
+        last_saved = restore(store, state)
     # A separate lock protects the supervisor; the pipeline owns writer.lock.
     with writer_lock(state / ".cloud-session"):
-        deadline, due, retries, child = time.monotonic() + hours * 3600, 0, 0, None
+        deadline = time.monotonic() + hours * 3600
+        backup_due = report_due = next_start = 0
+        retries, child, session_code, problem = 0, None, 0, None
         command = command or [sys.executable, "-X", "utf8", "-B", str(ROOT / "pipeline.py"), "run", "--state", str(state)]
         try:
             while time.monotonic() < deadline:
-                if child is None:
-                    child = subprocess.Popen(command, cwd=ROOT)
                 now = time.monotonic()
-                if now >= due and ready(state):
-                    item = snapshot(state, store, max_store_bytes)
-                    print(json.dumps({"checkpoint": item["id"], "profiles_checked": item["profiles_checked"],
-                                      "compressed_mib": round(item["bytes"] / MIB, 2)}, ensure_ascii=False), flush=True)
-                    progress = state / "progress.json"
-                    if progress.exists():
-                        print(progress.read_text(encoding="utf-8"), flush=True)
-                    due = time.monotonic() + interval
-                code = child.poll()
+                if now >= backup_due and ready(state):
+                    last_saved = snapshot(state, store, max_store_bytes)
+                    backup_due = time.monotonic() + interval
+                if now >= report_due:
+                    report_progress(state, store, last_saved, event="progress")
+                    report_due = time.monotonic() + progress_interval
+                if child is None and now >= next_start:
+                    # Reject an orphan/second collector instead of starting a
+                    # second writer on the same state after a kernel restart.
+                    with writer_lock(state):
+                        pass
+                    child = subprocess.Popen(command, cwd=ROOT)
+                code = child.poll() if child is not None else None
                 if code is not None:
                     if code != 2 or retries >= 12:
+                        session_code = code
                         return code
                     retries += 1
                     print("Temporary source/network error; waiting 300 seconds before resume", flush=True)
-                    end_wait = min(deadline, time.monotonic() + 300)
-                    while time.monotonic() < end_wait:
-                        time.sleep(min(5, max(0, end_wait - time.monotonic())))
+                    next_start = time.monotonic() + 300
                     child = None
-                    continue
-                time.sleep(min(5, max(0, deadline - time.monotonic())))
+                    # Stay in this scheduler: backup/report timers continue
+                    # during the source-requested cooldown.
+                time.sleep(min(5, interval, progress_interval, max(0, deadline - time.monotonic())))
             return 0  # Bounded session; consult progress for dataset completion.
+        except BaseException as error:
+            problem = error
+            session_code = 130 if isinstance(error, KeyboardInterrupt) else 1
+            raise
         finally:
-            if child is not None:
-                stop_child(child)
-            if ready(state):
-                snapshot(state, store, max_store_bytes)
+            try:
+                if child is not None:
+                    stop_child(child)
+                if ready(state):
+                    last_saved = snapshot(state, store, max_store_bytes)
+            except BaseException:
+                print("Final checkpoint could not be saved. Collection stopped; retain and restore the last successful checkpoint.", flush=True)
+                if problem is None:
+                    session_code = 1
+                    raise
+            finally:
+                report_progress(state, store, last_saved, event="session_end", session_code=session_code)
 
 
 def main(argv=None):
@@ -231,9 +366,11 @@ def main(argv=None):
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--hours", type=float, default=4)
     parser.add_argument("--interval", type=float, default=180)
+    parser.add_argument("--progress-interval", type=float, default=600)
     args = parser.parse_args(argv)
     if args.command == "run":
-        return run_session(args.state, args.store, hours=args.hours, interval=args.interval)
+        return run_session(args.state, args.store, hours=args.hours, interval=args.interval,
+                           progress_interval=args.progress_interval)
     result = snapshot(args.state, args.store) if args.command == "snapshot" else restore(args.store, args.state)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

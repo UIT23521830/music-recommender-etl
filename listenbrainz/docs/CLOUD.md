@@ -22,19 +22,27 @@ Không cần chuyển dump 245 GiB. Chỉ chuyển checkpoint database đã ki�
    python -X utf8 -B cloud.py snapshot --state state --store transfer-checkpoint
    ```
 
-4. Tải hai file `checkpoint-<id>.sqlite3.gz` và `checkpoint-<id>.json` của bản mới nhất trong `transfer-checkpoint` lên thư mục Drive riêng `MyDrive/listenbrainz-etl/checkpoints`. Không đưa các file này vào repo public.
-5. Mở `notebooks/listenbrainz_colab.ipynb`, chạy ô cài đặt, cấp quyền mount Drive, đặt `LOCAL_RUN_STOPPED = True`, rồi chạy ô thu thập. Mặc định notebook từ chối bắt đầu mới nếu không có checkpoint, để tránh vô tình quét lại từ đầu.
-6. Khi Colab kết thúc phiên, mở runtime mới và chạy lại các ô. Chương trình phục hồi bản hợp lệ gần nhất, tiếp tục cursor và dùng các khóa chống trùng có sẵn.
+4. Dùng file riêng `transfer-checkpoint/checkpoint-colab.zip` đã chuẩn bị. ZIP chỉ chứa hai file `.sqlite3.gz` và `.json` mới nhất; không đưa ZIP hoặc dữ liệu người nghe vào GitHub. Có thể tiếp tục dùng cách tải trực tiếp hai file vào `MyDrive/listenbrainz-etl/checkpoints` trên Drive riêng.
+5. [Mở notebook](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb), chọn **CPU**, rồi **Runtime → Run all**. Notebook chỉ có ba ô code và không yêu cầu sửa cờ cấu hình. Bạn tự đăng nhập Google/cấp quyền Drive. Lần đầu, hộp chọn file xuất hiện: chọn `checkpoint-colab.zip`. Chương trình kiểm tra ZIP, checksum, SQLite và cursor, rồi tự lưu cặp checkpoint lên Drive trước khi thu thập.
+6. Những lần sau chỉ cần **Run all** và cấp lại quyền Drive nếu Google yêu cầu. Nếu VM còn database thì tiếp tục tại chỗ; nếu VM đã mất thì khôi phục bản hợp lệ gần nhất trên Drive. Khi đã có checkpoint cloud, notebook không hỏi tải ZIP Windows cũ nữa và không tự reset về đầu.
 
-Database hoạt động nằm ở `/content/listenbrainz-state`, không chạy SQLite trực tiếp trên Drive. Mỗi 180 giây, supervisor tạo bản SQLite nhất quán bằng **online backup API**, kiểm tra `quick_check`, nén gzip, ghi SHA-256 và giữ hai thế hệ. Lúc dừng chủ động còn lưu một bản cuối. Nếu runtime bị xóa đột ngột, phần sau checkpoint bền vững gần nhất cần làm lại; khóa sự kiện ngăn tạo trùng.
+Database hoạt động nằm ở `/content/listenbrainz-state`, không chạy SQLite trực tiếp trên Drive. Mỗi khoảng **180 giây**, supervisor tạo bản SQLite nhất quán bằng **online backup API**, kiểm tra `quick_check`, nén ở ổ tạm local, copy qua file `.part` trên Drive và đọc lại đối chiếu SHA-256 trước khi công bố marker. Giữ hai generation, chỉ dọn bản cũ sau khi bản mới hoàn thành. ZIP nhập lần đầu cũng được khôi phục thử tại local trước khi công bố trên Drive.
+
+Nút dừng notebook chạy qua `finally`: dừng collector rồi cố lưu bản cuối. Mất VM/điện đột ngột không cho chương trình cơ hội chạy `finally`, nên chỉ bảo đảm tiếp tục từ **bản đã lưu thành công gần nhất**, phần sau bản đó cần làm lại. Chu kỳ 3 phút là mục tiêu, không phải bảo đảm mất tối đa đúng 3 phút khi lưu mạng bị chậm. Bản mới hỏng sẽ thử bản trước; các file `.part` chưa xong không được dùng để restore.
 
 Backup dùng scratch local tạm thời bằng khoảng kích thước database. Mặc định database hoạt động tối đa 2 GiB, state 4 GiB và dự trữ ổ local 5 GiB. Kho checkpoint riêng giới hạn 4 GiB, tính cả phần dự trù bản mới; nếu thiếu chỗ thì dừng và giữ bản trước. Hai generation checkpoint nén và bộ kết quả vẫn chiếm dung lượng Drive. Dọn scratch sau mỗi snapshot; không sao chép cache HTTP, file nguồn lớn hoặc log vào backup.
+
+Bước nén mới cần thêm chỗ cho bản gzip local, nên kiểm tra dự phòng bằng hai lần kích thước database trước khi tạo backup. Hạn mức thư mục không bao gồm thùng rác hoặc lịch sử phiên bản của Google Drive; các phần này cũng có thể chiếm quota tài khoản. Xem dung lượng Drive nếu có lỗi hết chỗ. Chương trình không tự xóa thùng rác chứa tệp khác của bạn.
 
 Không chạy đồng thời hai VM hoặc Windows và Colab trên cùng một nhánh dữ liệu. Lock local chỉ bảo vệ các tiến trình cùng filesystem; không phải khóa phân tán giữa máy tính và Drive.
 
 ## Theo dõi và kết quả
 
-Ô thu thập in tiến độ và thông tin bản backup mỗi 3 phút. `scan` vẫn chỉ là tiến độ dump lịch sử; `profiles` là bước xét tài khoản. Sau phiên, xem `progress.json`; exit 0 của phiên có giới hạn không chứng minh dataset đã hoàn thành. Khi `status=complete`, chạy ô cuối để kiểm tra và sao chép generation kết quả lên Drive.
+Ô thu thập in tiến độ lúc bắt đầu, sau đó khoảng **600 giây (10 phút)**, và báo ngay khi phiên dừng/kết thúc. Lưu checkpoint vẫn theo lịch 3 phút riêng, kể cả trong khoảng chờ 5 phút trước khi thử lại nguồn. `last_saved_at_utc` và `saved_profiles` cho biết bản đã lưu thành công, giúp phân biệt tiến độ live với tiến độ đã được bảo vệ. Drive còn có `SESSION_STATUS.json` và `LATEST_CHECKPOINT.json` để xem lại khi mở máy.
+
+`scan_percent` chỉ là tiến độ dump lịch sử; `profiles` là bước xét tài khoản; `eligible` mới là ứng viên sơ bộ. Exit 0 của phiên 4 giờ không chứng minh dataset hoàn thành. Khi `status=complete`, notebook tự kiểm tra và sao chép kết quả lên `MyDrive/listenbrainz-etl/results`, dùng input signature để tránh tạo bản sao lặp khi chạy lại. Kết quả cũ hợp lệ được dùng lại; bản copy dở được thử hoàn thiện và kiểm tra lại. Kho kết quả mặc định tối đa 4 GiB.
+
+Nếu lưu checkpoint lỗi, lượt chạy dừng và giữ bản tốt trước đó; không tiếp tục âm thầm tích lũy công việc chưa sao lưu. Xem log, xử lý kết nối/quota Drive rồi Run all lại. Chưa có checkpoint và hủy hộp chọn file sẽ dừng trước khi thu thập, không tự bắt đầu từ số 0.
 
 API vẫn có thời gian chờ, giới hạn tần suất và có thể yêu cầu xác minh trình duyệt. Chuyển máy giúp giảm việc giữ máy cá nhân bật và chuyển nơi lưu; không bảo đảm tốc độ tăng hoặc hết lỗi truy cập nguồn.
 
@@ -44,4 +52,4 @@ API vẫn có thời gian chờ, giới hạn tần suất và có thể yêu c�
 python -X utf8 -B run_tests.py
 ```
 
-Các kiểm thử cloud dùng database tổng hợp: round-trip dữ liệu/cursor, từ chối ghi đè state hiện có, fallback khi bản mới hỏng, giữ hai generation, lỗi ghi marker, hạn mức dung lượng, manifest chứa đường dẫn không an toàn, và kết thúc phiên có backup cuối. Đây không phải xác nhận đã chạy tài khoản Colab hay đã quét xong nguồn thật.
+Các kiểm thử cloud dùng database tổng hợp: round-trip dữ liệu/cursor, ZIP sai đường dẫn/hash/kích thước, từ chối ghi đè state hiện có, fallback khi bản mới hỏng, giữ hai generation, lỗi ghi marker/read-back, quota, lưu trong lúc nghỉ retry, dừng có backup cuối và mô phỏng mất VM bằng việc kill cả writer lẫn supervisor rồi xóa ổ VM tạm. Sau restore kiểm tra cursor khác 0, chạy tiếp và không trùng. Đây là kiểm thử local/CI; không phải xác nhận đã chạy tài khoản Google/Drive thực tế hoặc quét xong nguồn thật.
