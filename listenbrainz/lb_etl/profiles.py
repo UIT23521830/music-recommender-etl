@@ -127,6 +127,105 @@ def parse_profile(html, url):
     return {"age": age, "gender": gender, "location_links": places}
 
 
+def profile_basics(http, name, data):
+    # Most candidates have no public demographics. Check that cheap gate before
+    # requesting their listen count, numeric identity or feedback.
+    profile_url = "https://musicbrainz.org/user/" + quote(name, safe="")
+    html, source = http.cached(profile_url, text=True, max_bytes=1_000_000)
+    data["sources"].append(source)
+    try:
+        profile = parse_profile(html, profile_url)
+    except ProfileAccessTemporarilyUnavailable:
+        http.invalidate_cached(profile_url)
+        raise
+    data.update(profile)
+    data["profile_url"] = profile_url
+    data["profile_observed_at_utc"] = source["fetched_at_utc"]
+    if profile["age"] is None or not profile["gender"] or not profile["location_links"]:
+        data["reason"] = "public_demographic_field_missing"
+        return "ineligible", None
+    count, source = http.cached(f"{LB}/user/{quote(name, safe='')}/listen-count")
+    data["sources"].append(source)
+    data["api_listen_count"] = count["payload"]["count"]
+    if type(data["api_listen_count"]) is not int:
+        raise ValueError("Invalid API listen count schema")
+    if data["api_listen_count"] <= 500:
+        data["reason"] = "api_listen_count_not_over_500"
+        return "ineligible", None
+    area_id = valid_id(profile["location_links"][-1].rstrip("/").split("/")[-1])
+    if not area_id:
+        raise ValueError("Profile country link is not an area MBID")
+    area, source = http.cached(f"{MB}/area/{area_id}", {"fmt": "json"})
+    data["sources"].append(source)
+    data["country"] = (area.get("iso-3166-1-codes") or [None])[0]
+    data["country_area_mbid"] = area["id"]
+    if not data["country"]:
+        data["reason"] = "country_unresolved"
+        return "ineligible", None
+    # Read-only public frontend data route; does not modify the account.
+    identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method="POST")
+    data["sources"].append(source)
+    account = identity["user"]
+    if account["name"].casefold() != name.casefold() or type(account["id"]) is not int or account["id"] <= 0:
+        raise ValueError("Numeric account identity did not match username")
+    numeric = account["id"]
+    data["listenbrainz_numeric_id"] = numeric
+    data["identity_evidence"] = {"username": account["name"], "numeric_id": numeric, "source": source}
+    data["gender"] = data["gender"].casefold()
+    return "eligible", numeric
+
+
+def collect_feedback(state, http, name, numeric, data):
+    key = "feedback_cursor:" + name
+    cursor = state.get(key, {"offset": 0, "total": None, "sources": []})
+    offset, total, sources = cursor["offset"], cursor["total"], cursor["sources"]
+    if type(offset) is not int or offset < 0 or not isinstance(sources, list):
+        raise ValueError("Invalid feedback checkpoint")
+    loved = {r[0] for r in state.db.execute("SELECT recording_mbid FROM feedback WHERE name=? AND recording_mbid IS NOT NULL", (name,))}
+    while total is None or offset < total:
+        page, source = http.cached(f"{LB}/feedback/user/{quote(name, safe='')}/get-feedback", {"score": 1, "count": 1000, "offset": offset, "metadata": "false"})
+        rows = page.get("feedback", [])
+        total = page.get("total_count")
+        if type(total) is not int or total < 0 or not isinstance(rows, list):
+            raise ValueError("Feedback schema changed")
+        if not rows and offset < total:
+            raise ValueError("Feedback pagination stopped before total_count")
+        sources.append(source)
+        with state.transaction(8 * MIB):
+            for item in rows:
+                owner = item.get("user_id")
+                if owner is not None and not ((isinstance(owner, str) and owner.casefold() == name.casefold()) or (type(owner) is int and owner == numeric)):
+                    raise ValueError("Feedback owner did not match the requested account")
+                if item.get("score") != 1:
+                    continue
+                mid, msid = valid_id(item.get("recording_mbid")), valid_id(item.get("recording_msid"))
+                if not mid and not msid:
+                    continue
+                ident = "mbid:" + mid if mid else "msid:" + msid
+                created = timestamp(item["created"])
+                # Keep previous evidence and richer raw metadata when the core
+                # fields are unchanged. Replaying legacy rows does not rewrite them.
+                state.db.execute("""INSERT INTO feedback VALUES (?,?,?,?,?,?,?)
+                    ON CONFLICT(name,ident) DO UPDATE SET data=excluded.data,
+                    created=excluded.created,recording_msid=excluded.recording_msid,
+                    recording_mbid=excluded.recording_mbid,score=excluded.score
+                    WHERE feedback.created IS NOT excluded.created
+                       OR feedback.recording_msid IS NOT excluded.recording_msid
+                       OR feedback.recording_mbid IS NOT excluded.recording_mbid
+                       OR feedback.score IS NOT excluded.score""",
+                    (name, ident, mid, msid, 1, created, json.dumps({**item, "source": source}, ensure_ascii=False)))
+                if mid:
+                    loved.add(mid)
+            offset += len(rows)
+            state.set(key, {"offset": offset, "total": total, "sources": sources})
+            state.bump_revision()
+        state.progress(force=True, feedback_user=name, feedback_items_read=offset, feedback_items_total=total)
+    data["sources"].extend(sources)
+    data["distinct_loved_recordings_with_mbid"] = len(loved)
+    data["feedback_pagination_semantics"] = "Live API with per-page observation times; not an atomic snapshot"
+    return len(loved)
+
+
 def prepare_profiles(state, http, max_users=None):
     if state.get("profiles_done"):
         return True
@@ -142,86 +241,15 @@ def prepare_profiles(state, http, max_users=None):
             state.snapshot("profiles")
             return True
         name = user["name"]
-        state.progress(force=True, current_user=name)
+        state.progress(force=True, current_user=name, feedback_user=None, feedback_items_read=None, feedback_items_total=None)
         data = {"user_id": name, "checked_at_utc": utcnow(), "sources": []}
         status, numeric = "ineligible", None
         try:
-            count, source = http.cached(f"{LB}/user/{quote(name, safe='')}/listen-count")
-            data["sources"].append(source)
-            data["api_listen_count"] = count["payload"]["count"]
-            if not isinstance(data["api_listen_count"], int):
-                raise ValueError("Invalid API listen count schema")
-            if data["api_listen_count"] <= 500:
-                data["reason"] = "api_listen_count_not_over_500"
-            else:
-                profile_url = "https://musicbrainz.org/user/" + quote(name, safe="")
-                html, source = http.cached(profile_url, text=True, max_bytes=1_000_000)
-                data["sources"].append(source)
-                try:
-                    profile = parse_profile(html, profile_url)
-                except ProfileAccessTemporarilyUnavailable:
-                    # HTTP 200 can contain a verification page. Do not reuse it
-                    # forever on resume, skip the user, or try to solve it.
-                    http.invalidate_cached(profile_url)
-                    raise
-                data.update(profile)
-                data["profile_url"] = profile_url
-                data["profile_observed_at_utc"] = source["fetched_at_utc"]
-                if profile["age"] is None or not profile["gender"] or not profile["location_links"]:
-                    data["reason"] = "public_demographic_field_missing"
-                else:
-                    area_id = valid_id(profile["location_links"][-1].rstrip("/").split("/")[-1])
-                    if not area_id:
-                        raise ValueError("Profile country link is not an area MBID")
-                    area, source = http.cached(f"{MB}/area/{area_id}", {"fmt": "json"})
-                    data["sources"].append(source)
-                    data["country"] = (area.get("iso-3166-1-codes") or [None])[0]
-                    data["country_area_mbid"] = area["id"]
-                    if not data["country"]:
-                        data["reason"] = "country_unresolved"
-                    else:
-                        # This POST is a read-only public frontend data route, verified
-                        # against the upstream profile/stats handler. It changes no data.
-                        identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method="POST")
-                        data["sources"].append(source)
-                        account = identity["user"]
-                        if account["name"].casefold() != name.casefold() or not isinstance(account["id"], int) or account["id"] <= 0:
-                            raise ValueError("Numeric account identity did not match username")
-                        numeric = account["id"]
-                        data["listenbrainz_numeric_id"] = numeric
-                        data["identity_evidence"] = {"username": account["name"], "numeric_id": numeric, "source": source}
-                        offset, loved = 0, set()
-                        while True:
-                            page, source = http.cached(f"{LB}/feedback/user/{quote(name, safe='')}/get-feedback", {"score": 1, "count": 100, "offset": offset, "metadata": "true"})
-                            data["sources"].append(source)
-                            rows = page.get("feedback", [])
-                            if not isinstance(page.get("total_count"), int) or not isinstance(rows, list):
-                                raise ValueError("Feedback schema changed")
-                            with state.transaction(8 * MIB):
-                                for item in rows:
-                                    owner = item.get("user_id")
-                                    if owner is not None and not ((isinstance(owner, str) and owner.casefold() == name.casefold()) or (isinstance(owner, int) and not isinstance(owner, bool) and owner == numeric)):
-                                        raise ValueError("Feedback owner did not match the requested account")
-                                    if item.get("score") != 1:
-                                        continue
-                                    mid, msid = valid_id(item.get("recording_mbid")), valid_id(item.get("recording_msid"))
-                                    if not mid and not msid:
-                                        continue
-                                    ident = "mbid:" + mid if mid else "msid:" + msid
-                                    created = timestamp(item["created"])
-                                    state.db.execute("INSERT INTO feedback VALUES (?,?,?,?,?,?,?) ON CONFLICT(name,ident) DO UPDATE SET data=excluded.data,created=excluded.created,recording_msid=excluded.recording_msid", (name, ident, mid, msid, 1, created, json.dumps({**item, "source": source}, ensure_ascii=False)))
-                                    if mid:
-                                        loved.add(mid)
-                                state.bump_revision()
-                            offset += len(rows)
-                            if offset >= page["total_count"]:
-                                break
-                            if not rows:
-                                raise ValueError("Feedback pagination stopped before total_count")
-                        data["distinct_loved_recordings_with_mbid"] = len(loved)
-                        status = "eligible" if len(loved) >= 2 else "ineligible"
-                        data["reason"] = "profile_and_love_gate_passed" if status == "eligible" else "fewer_than_two_distinct_mapped_loves"
-                        data["gender"] = data["gender"].casefold()
+            status, numeric = profile_basics(http, name, data)
+            if status == "eligible":
+                count = collect_feedback(state, http, name, numeric, data)
+                status = "eligible" if count >= 2 else "ineligible"
+                data["reason"] = "profile_and_love_gate_passed" if status == "eligible" else "fewer_than_two_distinct_mapped_loves"
         except requests.HTTPError as error:
             if error.response is None or error.response.status_code not in (404, 410):
                 raise
@@ -229,6 +257,7 @@ def prepare_profiles(state, http, max_users=None):
             data["reason"] = f"public_account_or_profile_http_{error.response.status_code}"
         with state.transaction(8 * MIB):
             state.db.execute("UPDATE users SET status=?,numeric_id=?,data=? WHERE name=?", (status, numeric, json.dumps(data, ensure_ascii=False), name))
+            state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:" + name,))
             state.bump_revision()
         http.prune_cache()
         state.snapshot("profiles", current_user=name)

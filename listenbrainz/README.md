@@ -40,6 +40,10 @@ python -X utf8 -B pipeline.py run --state state
 
 Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. Lệnh `run` tiếp tục state hiện có. `scan` chỉ là phần trăm duyệt dump lượt nghe; `eligible` là cổng sơ bộ; `qualified` chỉ được tính sau làm sạch.
 
+## Hiệu năng
+
+Bước hồ sơ loại sớm người thiếu thông tin trước khi gọi listen-count. Feedback lấy 1.000 mục/trang, không kèm metadata bài trùng lặp, và có cursor giao dịch theo từng trang. Phản hồi không phải JSON không được cache và có thể thử lại sau thời gian nghỉ. Điều kiện dữ liệu và metadata MusicBrainz vẫn giữ nguyên. Xem [phép đo và giới hạn](docs/PERFORMANCE.md).
+
 ## Điều kiện và đầu ra
 
 Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country công khai; trên 500 lượt nghe đầy đủ; khoảng từ lượt đầu đến lượt cuối giữ lại trên 60 ngày; ít nhất hai bài love riêng biệt với metadata cần thiết. Không yêu cầu 60 ngày hoạt động khác nhau. Thông tin công khai là dữ liệu tự khai/cộng đồng, không phải xác minh danh tính.
@@ -48,7 +52,7 @@ Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country côn
 
 ## Kiểm thử và phạm vi
 
-GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 46 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
+GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Bộ test local hiện có 50 trường hợp, bao gồm rollback sau tắt tiến trình, retry, checkpoint/cursor, xuất atomic, cache xác minh, backup/restore, fallback và quota. Kiểm thử local không chứng minh đã chạy thành công trên Colab hoặc quét hết full dump thật.
 
 Không commit `state`, SQLite, checkpoint nén, cache, log hoặc dữ liệu người nghe. Kiểm tra điều kiện sử dụng của từng nguồn trước khi phân phối dataset.
 

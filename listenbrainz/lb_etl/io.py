@@ -31,6 +31,10 @@ class SourceChanged(RuntimeError):
     pass
 
 
+class UnexpectedResponse(requests.RequestException):
+    """A successful HTTP status did not contain the requested representation."""
+
+
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
@@ -214,7 +218,14 @@ class Http:
                 # A broken cache is derivative; remove this exact key and re-fetch.
                 cache.unlink()
         body, info = self.bytes(url, params, method=method, max_bytes=max_bytes)
-        data = body.decode("utf-8") if text else json.loads(body)
+        try:
+            data = body.decode("utf-8") if text else json.loads(body)
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise UnexpectedResponse(
+                f"Expected {'UTF-8 text' if text else 'JSON'} from {prepared}; "
+                f"received an undecodable response ({len(body)} bytes). "
+                "Response was not cached; retry after a cooldown."
+            ) from error
         atomic_json(cache, {"url": prepared, "source": info, "data": data}, self.budget)
         return data, info
 

@@ -27,6 +27,9 @@ while ($true) {
             $updated, $p.status, $p.phase, $scanPercent, $p.users_checked, $p.users_discovered, `
             $p.users_profile_eligible, $p.listens_stored, $p.recordings_checked, $p.recordings_total, `
             $p.artists_checked, $p.artists_total, $qualifiedCount, $stateGiB, $freeGiB
+        if ($p.feedback_user -eq $p.current_user -and $p.feedback_items_total -gt 0) {
+            Write-Host ('Feedback: {0}/{1} items; page checkpoint saved.' -f $p.feedback_items_read, $p.feedback_items_total)
+        }
         if ($p.last_error) { Write-Warning $p.last_error }
         if ($p.status -eq 'running' -and $p.pid) {
             $activeProcess = Get-Process -Id ([int]$p.pid) -ErrorAction SilentlyContinue

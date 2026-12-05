@@ -310,7 +310,7 @@ class MetadataTests(Isolated):
         http = mock.Mock()
         source = {"url": "fixture", "fetched_at_utc": "2026-01-01T00:00:00+00:00"}
         http.cached.side_effect = [(x, source) for x in (
-            {"payload": {"count": 1000}}, html, {"id": ARTIST, "iso-3166-1-codes": ["VN"]},
+            html, {"payload": {"count": 1000}}, {"id": ARTIST, "iso-3166-1-codes": ["VN"]},
             {"user": {"name": "fixture-pending", "id": 2}},
             {"total_count": 1, "feedback": [{"user_id": "someone-else", "score": 1, "recording_mbid": SONG1, "recording_msid": MSID, "created": 100}]})]
         with self.assertRaisesRegex(ValueError, "Feedback owner"):
