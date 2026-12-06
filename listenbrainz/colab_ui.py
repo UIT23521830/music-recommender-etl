@@ -81,7 +81,7 @@ def require_drive_mounted(store):
         raise OSError("Google Drive is not mounted; stopping instead of saving into a local folder")
 
 
-def run(state, store, *, hours=4):
+def run(state, store, *, hours=None):
     if not (Path(state) / "state.sqlite3").is_file() and not cloud.records(store):
         raise ValueError("Chưa có checkpoint hợp lệ để tiếp tục. Chạy ô Drive và chọn ZIP trước; chưa bắt đầu thu thập.")
     require_drive_mounted(store)

@@ -4,7 +4,7 @@ Code nằm trong GitHub; dữ liệu người nghe và checkpoint nằm ở bộ
 
 ## Chọn môi trường
 
-- **Colab CPU + Google Drive:** chạy từng phiên tương tác và tiếp tục từ checkpoint. GPU không giải quyết thời gian chờ API. Colab miễn phí có thể kết thúc sớm và tối đa 12 giờ tùy tài nguyên/cách sử dụng; notebook mặc định dừng có chủ đích sau 4 giờ. Không có mã chống ngắt phiên hay vượt hạn mức.
+- **Colab CPU + Google Drive:** chạy từng phiên tương tác và tiếp tục từ checkpoint. GPU không giải quyết thời gian chờ API. Colab miễn phí có thể kết thúc sớm và tối đa 12 giờ tùy tài nguyên/cách sử dụng; notebook mặc định không đặt giới hạn thời gian riêng, chạy đến khi collector kết thúc hoặc bạn dừng. Colab vẫn có thể ngắt VM theo giới hạn của dịch vụ. Không có mã chống ngắt phiên hay vượt hạn mức.
 - **GitHub Actions:** dùng để kiểm thử Linux/Windows. Không tự khởi chạy thu thập dữ liệu trong CI; một job GitHub-hosted tối đa 6 giờ, runner có vòng đời riêng, và dữ liệu cần nơi lưu bền vững bên ngoài.
 - **VM riêng:** phù hợp khi cần chạy nhiều ngày liên tục; chi phí và cấu hình VM do nhóm quyết định. Không cần GPU cho các bước gọi API/quét này.
 
@@ -40,11 +40,11 @@ Không chạy đồng thời hai VM hoặc Windows và Colab trên cùng một n
 
 Ô thu thập in tiến độ lúc bắt đầu, sau đó khoảng **600 giây (10 phút)**, và báo ngay khi phiên dừng/kết thúc. Lưu checkpoint vẫn theo lịch 3 phút riêng, kể cả trong khoảng chờ 5 phút trước khi thử lại nguồn. `last_saved_at_utc` và `saved_profiles` cho biết bản đã lưu thành công, giúp phân biệt tiến độ live với tiến độ đã được bảo vệ. Drive còn có `SESSION_STATUS.json` và `LATEST_CHECKPOINT.json` để xem lại khi mở máy.
 
-`scan_percent` chỉ là tiến độ dump lịch sử; `profiles` là bước xét tài khoản; `eligible` mới là ứng viên sơ bộ. Exit 0 của phiên 4 giờ không chứng minh dataset hoàn thành. Khi `status=complete`, notebook tự kiểm tra và sao chép kết quả lên `MyDrive/listenbrainz-etl/results`, dùng input signature để tránh tạo bản sao lặp khi chạy lại. Kết quả cũ hợp lệ được dùng lại; bản copy dở được thử hoàn thiện và kiểm tra lại. Kho kết quả mặc định tối đa 4 GiB.
+`scan_percent` chỉ là tiến độ dump lịch sử; `profiles` là bước xét tài khoản; `eligible` mới là ứng viên sơ bộ. Chỉ coi dữ liệu hoàn thành khi `status=complete`; nếu chủ động đặt giới hạn bằng `hours` hoặc CLI `--hours`, exit 0 lúc hết giới hạn không chứng minh dataset hoàn thành. Khi `status=complete`, notebook tự kiểm tra và sao chép kết quả lên `MyDrive/listenbrainz-etl/results`, dùng input signature để tránh tạo bản sao lặp khi chạy lại. Kết quả cũ hợp lệ được dùng lại; bản copy dở được thử hoàn thiện và kiểm tra lại. Kho kết quả mặc định tối đa 4 GiB.
 
 Nếu lưu checkpoint lỗi, lượt chạy dừng và giữ bản tốt trước đó; không tiếp tục âm thầm tích lũy công việc chưa sao lưu. Xem log, xử lý kết nối/quota Drive rồi Run all lại. Chưa có checkpoint và hủy hộp chọn file sẽ dừng trước khi thu thập, không tự bắt đầu từ số 0.
 
-Lỗi nguồn tạm thời vẫn nghỉ 300 giây. Giới hạn 12 lỗi chỉ áp dụng khi **liên tiếp không có tiến độ đã commit**, dựa trên data revision và cursor, không phải tổng số lỗi trong phiên. Có tiến độ thì bộ đếm đứng yên được đặt lại; timestamp/error heartbeat không được tính là tiến độ. Phiên vẫn giới hạn 4 giờ. Sự kiện `source_retry` in nguyên nhân và bộ đếm để không phải đoán chỉ từ thông báo mạng chung. Xác minh trình duyệt MusicBrainz vẫn được tôn trọng; thay đổi này không vượt bước xác minh và không tăng tần suất gọi API.
+Lỗi nguồn tạm thời vẫn nghỉ 300 giây. Giới hạn 12 lỗi chỉ áp dụng khi **liên tiếp không có tiến độ đã commit**, dựa trên data revision và cursor, không phải tổng số lỗi trong phiên. Có tiến độ thì bộ đếm đứng yên được đặt lại; timestamp/error heartbeat không được tính là tiến độ. Mặc định `hours=None`: không có mốc tự dừng 4 giờ. Có thể chọn giới hạn riêng bằng `colab_ui.run(..., hours=4)` hoặc `cloud.py run ... --hours 4`; khi bỏ tham số, chương trình chạy đến khi collector kết thúc, bạn dừng hoặc gặp điều kiện dừng an toàn. Sự kiện `source_retry` in nguyên nhân và bộ đếm để không phải đoán chỉ từ thông báo mạng chung. Xác minh trình duyệt MusicBrainz vẫn được tôn trọng; thay đổi này không vượt bước xác minh và không tăng tần suất gọi API.
 
 API vẫn có thời gian chờ, giới hạn tần suất và có thể yêu cầu xác minh trình duyệt. Chuyển máy giúp giảm việc giữ máy cá nhân bật và chuyển nơi lưu; không bảo đảm tốc độ tăng hoặc hết lỗi truy cập nguồn.
 

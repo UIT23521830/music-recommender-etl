@@ -189,9 +189,12 @@ class ColabResumeTests(Isolated):
         self.assertNotIn("LOCAL_RUN_STOPPED = False", "".join(cells))
         with mock.patch.object(cloud, "run_session", return_value=0) as run, \
              mock.patch.object(colab_ui, "save_completed_results"):
-            self.assertEqual(colab_ui.run(self.active, self.store), 0)
+            namespace = {"DRIVE_READY": True, "STATE": self.active, "STORE": self.store, "colab_ui": colab_ui}
+            exec(cells[-1], namespace)
+            self.assertEqual(namespace["SESSION_EXIT_CODE"], 0)
         self.assertEqual(run.call_args.kwargs["interval"], 180)
         self.assertEqual(run.call_args.kwargs["progress_interval"], 600)
+        self.assertIsNone(run.call_args.kwargs["hours"])
 
     def test_cancelled_initial_upload_cannot_start_an_empty_collection(self):
         with self.assertRaises(ValueError):

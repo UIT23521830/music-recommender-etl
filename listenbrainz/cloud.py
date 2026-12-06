@@ -1,4 +1,4 @@
-"""Bounded sessions with compressed, verified SQLite checkpoints on private storage."""
+"""Resumable VM runs with compressed, verified SQLite checkpoints on private storage."""
 
 import argparse
 from contextlib import closing
@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -314,12 +315,14 @@ def report_progress(state, store, checkpoint=None, *, event="progress", session_
     return report
 
 
-def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
+def run_session(state, store, *, hours=None, interval=180, progress_interval=600,
                 max_store_bytes=4 * GIB, command=None, storage_check=None):
-    """Run interactively on a VM; periodic private backup and bounded retries."""
+    """Run until the collector exits; optionally stop after a positive hour budget."""
     state, store = Path(state).resolve(), Path(store).resolve()
-    if hours <= 0 or interval <= 0 or progress_interval <= 0:
-        raise ValueError("Session duration, checkpoint and progress intervals must be positive")
+    if hours is not None and (not math.isfinite(hours) or hours <= 0):
+        raise ValueError("Session hours must be a finite positive number or None for no time limit")
+    if interval <= 0 or progress_interval <= 0:
+        raise ValueError("Checkpoint and progress intervals must be positive")
     if storage_check:
         storage_check()
     state.mkdir(parents=True, exist_ok=True)
@@ -328,7 +331,7 @@ def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
         last_saved = restore(store, state)
     # A separate lock protects the supervisor; the pipeline owns writer.lock.
     with writer_lock(state / ".cloud-session"):
-        deadline = time.monotonic() + hours * 3600
+        deadline = math.inf if hours is None else time.monotonic() + hours * 3600
         backup_due = report_due = next_start = 0
         stalled_failures, child, session_code, problem = 0, None, 0, None
         last_marker = collection_marker(state)
@@ -388,7 +391,7 @@ def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
                     # Stay in this scheduler: backup/report timers continue
                     # during the source-requested cooldown.
                 time.sleep(min(5, interval, progress_interval, max(0, deadline - time.monotonic())))
-            return 0  # Bounded session; consult progress for dataset completion.
+            return 0  # Optional time budget reached; consult progress for completion.
         except BaseException as error:
             problem = error
             session_code = 130 if isinstance(error, KeyboardInterrupt) else 1
@@ -413,7 +416,8 @@ def main(argv=None):
     parser.add_argument("command", choices=["snapshot", "restore", "run"])
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--store", type=Path, required=True)
-    parser.add_argument("--hours", type=float, default=4)
+    parser.add_argument("--hours", type=float, default=None,
+                        help="Optional positive session limit in hours; omitted means run until the collector exits")
     parser.add_argument("--interval", type=float, default=180)
     parser.add_argument("--progress-interval", type=float, default=600)
     args = parser.parse_args(argv)
