@@ -1,6 +1,7 @@
 """Resume private checkpoint inputs in a Kaggle Save & Run All batch."""
 
 from datetime import datetime, timezone
+import gzip
 import json
 from itertools import islice
 import math
@@ -8,6 +9,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import zipfile
+import uuid
 
 import cloud
 from colab_ui import save_completed_results
@@ -71,6 +73,13 @@ def _candidates(root):
                         try:
                             if packed.is_file() and not packed.is_symlink() and not marker.is_symlink():
                                 result.append((_timestamp(item), item["id"], "pair", path.parent, item))
+                            elif not marker.is_symlink():
+                                # Kaggle expands .gz into <archive-without-.gz>/snapshot.sqlite3.
+                                for raw in (path.parent / item["file"][:-3] / "snapshot.sqlite3",
+                                            path.parent / item["file"][:-3]):
+                                    if raw.is_file() and not raw.is_symlink() and raw.resolve().is_relative_to(root):
+                                        result.append((_timestamp(item), item["id"], "expanded", raw, item))
+                                        break
                         except (ValueError, TypeError, KeyError, OverflowError):
                             continue
                 else:
@@ -91,6 +100,24 @@ def _candidates(root):
             except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, OverflowError):
                 continue
     return result
+
+
+def _stage_expanded(raw, item, staged):
+    """Authenticate uncompressed bytes with the original DB hash, not a recompressed hash."""
+    if not 0 < item["database_bytes"] <= 2 * GIB or raw.stat().st_size != item["database_bytes"]:
+        raise ValueError("Expanded checkpoint length mismatch")
+    if cloud.digest(raw) != item["database_sha256"]:
+        raise ValueError("Expanded checkpoint database checksum mismatch")
+    cloud.check_space(staged, item["database_bytes"] + MIB)
+    normalized = dict(item)
+    normalized["id"] = "checkpoint-" + uuid.uuid4().hex
+    normalized["file"] = normalized["id"] + ".sqlite3.gz"
+    packed = staged / normalized["file"]
+    with raw.open("rb") as source, gzip.open(packed, "wb", compresslevel=3) as target:
+        shutil.copyfileobj(source, target, MIB)
+    normalized.update(bytes=packed.stat().st_size, sha256=cloud.digest(packed),
+                      transport_from_checkpoint=item["id"])
+    atomic_json(staged / (normalized["id"] + ".json"), normalized)
 
 
 def prepare_store(state, store, inputs):
@@ -114,11 +141,14 @@ def prepare_store(state, store, inputs):
                 staged.mkdir()
                 if kind == "zip":
                     cloud.import_bundle(source, staged, max_bundle_bytes=MAX_BUNDLE_BYTES)
+                elif kind == "expanded":
+                    _stage_expanded(source, item, staged)
                 else:
                     cloud.check_space(staged, item["bytes"] + MIB)
                     for name in (item["file"], item["id"] + ".json"):
                         shutil.copyfile(source / name, staged / name)
-                selected = cloud.restore(staged, state, require_plan=True)
+                restored = cloud.restore(staged, state, require_plan=True)
+                selected = item if kind == "expanded" else restored
             break
         except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
             # restore publishes the DB atomically. A ready DB is never removed/reset.
@@ -132,6 +162,7 @@ def prepare_store(state, store, inputs):
     atomic_json(store.parent / "KAGGLE_IMPORT.json", {
         "source_checkpoint_id": selected["id"], "source_database_sha256": selected["database_sha256"],
         "profiles_checked": selected["profiles_checked"], "local_checkpoint_id": saved["id"],
+        "input_transport": kind, "original_compressed_bytes_verified": kind != "expanded",
         "scope": "Kaggle working files; durable only after the notebook version is saved",
     })
     print(f"Đã khôi phục {selected['profiles_checked']} hồ sơ; giữ nguyên dữ liệu, cursor và nguồn.", flush=True)

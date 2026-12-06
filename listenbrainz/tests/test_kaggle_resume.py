@@ -1,6 +1,7 @@
 """Cross-platform checkpoint transfer with private local fixtures, not a live Kaggle account."""
 
 from contextlib import closing
+import gzip
 import json
 from pathlib import Path
 import shutil
@@ -235,3 +236,44 @@ class KaggleResumeTests(Isolated):
         self.assertIn("Edit", str(failure.exception))
         self.assertNotIn("fixture contents", str(failure.exception))
         self.assertFalse((self.active / "state.sqlite3").exists())
+
+    def expand_input(self, folder, item):
+        packed = folder / item["file"]
+        raw = folder / item["file"][:-3] / "snapshot.sqlite3"
+        raw.parent.mkdir()
+        with gzip.open(packed, "rb") as source, raw.open("wb") as target:
+            shutil.copyfileobj(source, target)
+        packed.unlink()
+        return raw
+
+    def test_kaggle_expanded_gzip_preserves_input_cursor_and_provenance(self):
+        item = self.snapshot_input("datasets/hoangzy/music-checkpoint", "2026-01-01T00:00:00+00:00")
+        folder = self.inputs / "datasets/hoangzy/music-checkpoint"
+        raw = self.expand_input(folder, item)
+        before = cloud.digest(raw)
+        selected = kaggle_ui.prepare_store(self.active, self.store, self.inputs)
+        self.assertEqual(selected["id"], item["id"])
+        self.assertEqual(self.cursor(self.active), 1)
+        self.assertEqual(cloud.digest(raw), before)
+        info = json.loads((self.store.parent / "KAGGLE_IMPORT.json").read_text())
+        self.assertEqual(info["input_transport"], "expanded")
+        self.assertEqual(info["source_checkpoint_id"], item["id"])
+        self.assertFalse(info["original_compressed_bytes_verified"])
+
+    def test_expanded_database_wrong_hash_is_rejected_without_starting(self):
+        item = self.snapshot_input("source", "2026-01-01T00:00:00+00:00")
+        raw = self.expand_input(self.inputs / "source", item)
+        with raw.open("r+b") as stream:
+            stream.seek(100)
+            stream.write(b"X")
+        with self.assertRaises(ValueError):
+            kaggle_ui.prepare_store(self.active, self.store, self.inputs)
+        self.assertFalse((self.active / "state.sqlite3").exists())
+
+    def test_bad_expanded_newest_falls_back_to_older_verified_pair(self):
+        old = self.snapshot_input("old", "2026-01-01T00:00:00+00:00")
+        new = self.snapshot_input("new", "2026-01-02T00:00:00+00:00")
+        raw = self.expand_input(self.inputs / "new", new)
+        raw.write_bytes(b"truncated")
+        selected = kaggle_ui.prepare_store(self.active, self.store, self.inputs)
+        self.assertEqual(selected["id"], old["id"])

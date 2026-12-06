@@ -27,6 +27,12 @@ Upload file vào `/tmp`, `/kaggle/working` hoặc console của phiên edit khô
 
 Đây là cơ chế Input của [Kaggle Notebooks](https://www.kaggle.com/docs/notebooks), không phải tùy chọn tự reset pipeline. Không cần công khai file Drive để batch tải bằng link.
 
+## Khi Kaggle tự giải nén file gzip
+
+Một số Input hiển thị `checkpoint-<id>.sqlite3/snapshot.sqlite3` bên cạnh `checkpoint-<id>.json`. Pipeline nhận dạng cả cấu trúc này, đối chiếu kích thước và `database_sha256` của SQLite với JSON gốc, rồi tạo transport gzip tạm để dùng bộ khôi phục chung. Không sửa Input, không khẳng định checksum của gzip gốc đã được kiểm tra khi file gzip đó không còn. ID nguồn và loại transport được ghi trong `KAGGLE_IMPORT.json`.
+
+Giữ nguyên Dataset và `INPUTS = Path('/kaggle/input')`. Chạy lại Save & Run All của notebook hiện tại để ô đầu tải code main mới; không cần sửa đường dẫn thành đường dẫn JSON hoặc upload lại checkpoint.
+
 ## Tự lưu và theo dõi
 
 - Database hoạt động: `/tmp/listenbrainz-state`. File nguồn tạm/cache không đưa vào Output.
