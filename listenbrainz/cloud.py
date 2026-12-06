@@ -129,11 +129,11 @@ def snapshot(state, store, max_store_bytes=4 * GIB):
     return item
 
 
-def import_bundle(bundle, store, max_store_bytes=4 * GIB):
+def import_bundle(bundle, store, max_store_bytes=4 * GIB, *, max_bundle_bytes=256 * MIB):
     """Validate a two-file ZIP locally before publishing it to private storage."""
     bundle, store = Path(bundle).resolve(), Path(store).resolve()
-    if not 0 < bundle.stat().st_size <= 256 * MIB:
-        raise ValueError("Upload bundle must be at most 256 MiB; copy larger checkpoint pairs directly to Drive")
+    if not 0 < bundle.stat().st_size <= max_bundle_bytes:
+        raise ValueError(f"Upload bundle must be at most {max_bundle_bytes // MIB} MiB; copy larger checkpoint pairs directly")
     store.mkdir(parents=True, exist_ok=True)
     # A newer cloud checkpoint always wins over an old Windows upload.
     if records(store):
@@ -203,7 +203,47 @@ def import_bundle(bundle, store, max_store_bytes=4 * GIB):
     return item
 
 
-def restore(store, state, max_database_bytes=2 * GIB):
+def bundle(store, output):
+    """Atomically package the newest restorable pair; keep an older ZIP on failure."""
+    store, output = Path(store).resolve(), Path(output)
+    if output.is_symlink() or not output.name.endswith(".zip"):
+        raise ValueError("Bundle output must be a regular .zip path")
+    output = output.resolve()
+    if output.is_relative_to(store):
+        raise ValueError("Put the transfer ZIP outside the checkpoint store budget")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    partial = output.with_name(output.name + "." + uuid.uuid4().hex + ".part")
+    created_partial = False
+    with TemporaryDirectory(prefix="lb-bundle-") as scratch:
+        item = restore(store, Path(scratch) / "verified")
+        check_space(output.parent, item["bytes"] + MIB)
+        try:
+            with partial.open("xb") as stream:
+                created_partial = True
+                with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
+                    archive.write(store / (item["id"] + ".json"), item["id"] + ".json")
+                    archive.write(store / item["file"], item["file"])
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Detect a source pair changed/pruned during packaging, before replacement.
+            with zipfile.ZipFile(partial) as archive:
+                if json.loads(archive.read(item["id"] + ".json")) != item:
+                    raise ValueError("Checkpoint marker changed while creating the bundle")
+                checked, length = hashlib.sha256(), 0
+                with archive.open(item["file"]) as source:
+                    for block in iter(lambda: source.read(MIB), b""):
+                        checked.update(block)
+                        length += len(block)
+                if length != item["bytes"] or checked.hexdigest() != item["sha256"]:
+                    raise ValueError("Bundle read-back failed; previous ZIP is preserved")
+            os.replace(partial, output)
+        finally:
+            if created_partial:
+                partial.unlink(missing_ok=True)
+    return item
+
+
+def restore(store, state, max_database_bytes=2 * GIB, *, require_plan=False):
     """Try newest verified checkpoint, then previous; never overwrite a live DB."""
     state, store = Path(state).resolve(), Path(store).resolve()
     with writer_lock(state):
@@ -236,6 +276,8 @@ def restore(store, state, max_database_bytes=2 * GIB):
                         database.execute("DELETE FROM meta WHERE key IN ('published_manifest','export_attempt')")
                     row = database.execute("SELECT value FROM meta WHERE key='plan'").fetchone()
                     plan = json.loads(row[0]) if row else None
+                    if require_plan and (not isinstance(plan, dict) or not plan):
+                        raise ValueError("Checkpoint does not contain a frozen source plan")
                 os.replace(stage, state / "state.sqlite3")
                 if plan:
                     atomic_json(state / "source-plan.json", plan)
@@ -413,18 +455,26 @@ def run_session(state, store, *, hours=None, interval=180, progress_interval=600
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["snapshot", "restore", "run"])
-    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("command", choices=["snapshot", "restore", "run", "bundle"])
+    parser.add_argument("--state", type=Path)
     parser.add_argument("--store", type=Path, required=True)
     parser.add_argument("--hours", type=float, default=None,
                         help="Optional positive session limit in hours; omitted means run until the collector exits")
     parser.add_argument("--interval", type=float, default=180)
     parser.add_argument("--progress-interval", type=float, default=600)
+    parser.add_argument("--bundle-output", type=Path, help="Destination ZIP for the bundle command")
     args = parser.parse_args(argv)
+    if args.command != "bundle" and args.state is None:
+        parser.error("this command requires --state")
     if args.command == "run":
         return run_session(args.state, args.store, hours=args.hours, interval=args.interval,
                            progress_interval=args.progress_interval)
-    result = snapshot(args.state, args.store) if args.command == "snapshot" else restore(args.store, args.state)
+    if args.command == "bundle":
+        if args.bundle_output is None:
+            parser.error("bundle requires --bundle-output")
+        result = bundle(args.store, args.bundle_output)
+    else:
+        result = snapshot(args.state, args.store) if args.command == "snapshot" else restore(args.store, args.state)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

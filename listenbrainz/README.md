@@ -8,7 +8,7 @@ Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị �
 listenbrainz/
   pyproject.toml        # Package, dependencies, CLI entrypoints
   pipeline.py          # Điều phối ETL local
-  cloud.py             # Phiên có giới hạn và backup/restore
+  cloud.py             # Điều phối phiên và backup/restore
   colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   lb_etl/              # I/O, state, profiles, scan, metadata, export
   configs/             # Cấu hình mẫu, không chứa key
@@ -17,6 +17,12 @@ listenbrainz/
   tests/               # Fixture, lỗi mạng và khôi phục
 .github/workflows/     # Kiểm thử Linux/Windows và cài package
 ```
+
+## Kaggle dự phòng
+
+[Notebook Kaggle](notebooks/listenbrainz_kaggle.ipynb) · [Hướng dẫn chuyển checkpoint và Save & Run All](docs/KAGGLE.md)
+
+Gắn checkpoint Colab mới nhất làm private Input, chọn CPU và Internet, rồi Save Version → Save & Run All. Backup local khoảng 3 phút/lần, báo tiến độ 10 phút/lần; batch chủ động kết thúc sau 10 giờ để chừa thời gian lưu Output. Lần sau gắn Output của version đã lưu làm Input để tiếp tục. Checkpoint local chỉ bền vững sau khi Kaggle lưu version thành công; không đồng bộ Drive trong lúc chạy. Không chạy đồng thời với Colab.
 
 ## Chạy trên Colab
 

@@ -5,6 +5,7 @@ Code nằm trong GitHub; dữ liệu người nghe và checkpoint nằm ở bộ
 ## Chọn môi trường
 
 - **Colab CPU + Google Drive:** chạy từng phiên tương tác và tiếp tục từ checkpoint. GPU không giải quyết thời gian chờ API. Colab miễn phí có thể kết thúc sớm và tối đa 12 giờ tùy tài nguyên/cách sử dụng; notebook mặc định không đặt giới hạn thời gian riêng, chạy đến khi collector kết thúc hoặc bạn dừng. Colab vẫn có thể ngắt VM theo giới hạn của dịch vụ. Không có mã chống ngắt phiên hay vượt hạn mức.
+- **Kaggle dự phòng:** dùng [notebook Kaggle](../notebooks/listenbrainz_kaggle.ipynb) và [hướng dẫn Save & Run All](KAGGLE.md), gắn checkpoint mới nhất làm private Input. Backup local 3 phút, báo tiến độ 10 phút và dừng batch sau 10 giờ để lưu Output. Checkpoint local không thay thế version đã lưu bền vững.
 - **GitHub Actions:** dùng để kiểm thử Linux/Windows. Không tự khởi chạy thu thập dữ liệu trong CI; một job GitHub-hosted tối đa 6 giờ, runner có vòng đời riêng, và dữ liệu cần nơi lưu bền vững bên ngoài.
 - **VM riêng:** phù hợp khi cần chạy nhiều ngày liên tục; chi phí và cấu hình VM do nhóm quyết định. Không cần GPU cho các bước gọi API/quét này.
 

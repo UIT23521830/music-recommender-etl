@@ -57,7 +57,7 @@ def save_completed_results(state, store, max_results_bytes=4 * GIB):
     if destination.exists():
         try:
             check_manifest(destination / "manifest.json", expected_signature=signature)
-            print("Bộ kết quả này đã được lưu và kiểm tra trên Drive:", destination)
+            print("Bộ kết quả này đã được lưu và kiểm tra:", destination)
             return destination
         except (OSError, ValueError):
             pass  # Retry the same partial destination; do not create more generations.
@@ -71,7 +71,7 @@ def save_completed_results(state, store, max_results_bytes=4 * GIB):
     check_manifest(destination / "manifest.json", expected_signature=signature)
     atomic_json(results / "RESULTS_READY.json", {"manifest": str((destination / "manifest.json").relative_to(results)),
                                                "input_signature": signature})
-    print("Đã kiểm tra và lưu bộ kết quả hoàn thành lên Drive:", destination)
+    print("Đã kiểm tra và lưu bộ kết quả hoàn thành:", destination)
     return destination
 
 

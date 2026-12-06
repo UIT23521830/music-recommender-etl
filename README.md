@@ -9,6 +9,7 @@ Phạm vi dữ liệu không giới hạn quốc gia người nghe hoặc ngôn 
 - [Pipeline, cấu trúc và lệnh chạy](listenbrainz/README.md)
 - [Mở notebook Colab CPU](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb)
 - [Chuyển checkpoint và tiếp tục trên Colab](listenbrainz/docs/CLOUD.md)
+- [Kaggle dự phòng: checkpoint và Save & Run All](listenbrainz/docs/KAGGLE.md)
 - [Tối ưu hiệu năng](listenbrainz/docs/PERFORMANCE.md)
 - [Đánh giá colab-cli-hub](listenbrainz/docs/COLAB_CLI_HUB.md)
 
