@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+from itertools import islice
 import math
 from pathlib import Path
 import shutil
@@ -16,6 +17,27 @@ from lb_etl.io import GIB, MIB, atomic_json
 MAX_BUNDLE_BYTES = 2 * GIB + 2 * MIB
 MAX_INPUT_FILES = 256
 MAX_HOURS = 10
+
+
+def missing_input_message(inputs):
+    """Show bounded filenames, never checkpoint contents, to diagnose batch inputs."""
+    root = Path(inputs).resolve()
+    visible = []
+    try:
+        for path in islice(root.rglob("*"), 256):
+            if path.is_file() and not path.is_symlink():
+                visible.append(str(path.relative_to(root)))
+                if len(visible) == 8:
+                    break
+    except OSError:
+        pass
+    detail = "Input chưa có file." if not visible else "File đang thấy trong Input: " + ", ".join(visible)
+    return ("Chưa tìm thấy checkpoint hợp lệ; chưa bắt đầu thu thập. " + detail + " "
+            "Save & Run All chạy trên VM mới và không mở hộp chọn file. "
+            "Quay về Edit của notebook, tạo/chọn private Dataset chứa đúng cặp "
+            "checkpoint-<id>.sqlite3.gz + checkpoint-<id>.json (hoặc ZIP checkpoint), "
+            "gắn Dataset bằng Add Input, rồi Save Version > Save & Run All lại. "
+            "Upload vào /tmp hoặc /kaggle/working ở phiên edit không tự trở thành Input của batch.")
 
 
 def _timestamp(item):
@@ -83,7 +105,7 @@ def prepare_store(state, store, inputs):
         return None
     candidates = sorted(_candidates(inputs) + _candidates(store), key=lambda row: row[:2], reverse=True)
     if not candidates:
-        raise ValueError("Chưa có checkpoint: Add Input chứa ZIP checkpoint hoặc cặp .sqlite3.gz + .json; chưa bắt đầu thu thập.")
+        raise ValueError(missing_input_message(inputs))
     selected = None
     for _, _, kind, source, item in candidates:
         try:

@@ -15,6 +15,18 @@ Bản Kaggle dùng cùng database, cursor, source plan và quy tắc lọc với
 
 Notebook không gọi hộp upload, mount Drive hoặc đăng nhập tương tác trong batch. Các phụ thuộc và code được tải ở ô đầu, nên cần Internet. Nếu không có Input hợp lệ, ô chuẩn bị dừng trước khi collector được khởi chạy.
 
+## Nếu đã bấm Save & Run All và báo thiếu checkpoint
+
+Phiên báo lỗi ở bước chuẩn bị chưa khởi chạy collector. Quay về **Edit** của notebook, không tìm nút upload trong cửa sổ batch/version đang xem.
+
+1. Mở **Datasets → New Dataset** trên Kaggle, upload cặp checkpoint mới nhất đã tải từ Drive, chọn **Private**, rồi Create. Nếu đã có Dataset, dùng Dataset đó.
+2. Quay về **Edit** notebook → **Add Input** → tìm Dataset của bạn → **Add**. Kiểm tra danh sách Input đã hiện Dataset và đúng hai tên file.
+3. Chỉ sau bước này mới **Save Version → Save & Run All** lại. Notebook không cần hỏi chọn file trong lúc batch chạy.
+
+Upload file vào `/tmp`, `/kaggle/working` hoặc console của phiên edit không gắn nó thành nguồn dữ liệu cho batch mới. Bản mới kiểm tra Input trước khi tải code/dependency; nếu Input có file nhưng không nhận ra checkpoint, lỗi sẽ nêu một số tên file để sửa tên/cặp dữ liệu. Không in nội dung dữ liệu người nghe.
+
+Đây là cơ chế Input của [Kaggle Notebooks](https://www.kaggle.com/docs/notebooks), không phải tùy chọn tự reset pipeline. Không cần công khai file Drive để batch tải bằng link.
+
 ## Tự lưu và theo dõi
 
 - Database hoạt động: `/tmp/listenbrainz-state`. File nguồn tạm/cache không đưa vào Output.

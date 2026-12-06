@@ -214,3 +214,24 @@ class KaggleResumeTests(Isolated):
         with mock.patch.object(cloud.uuid, "uuid4", return_value=mock.Mock(hex="fixed")), self.assertRaises(FileExistsError):
             cloud.bundle(self.inputs / "source", output)
         self.assertEqual(partial.read_bytes(), b"another owner")
+
+    def test_empty_input_preflight_stops_before_git_or_package_downloads(self):
+        notebook = json.loads((cloud.ROOT / "notebooks/listenbrainz_kaggle.ipynb").read_text(encoding="utf-8"))
+        first = next("".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code")
+        self.inputs.mkdir()
+        portable = first.replace("Path('/kaggle/input')", f"Path({str(self.inputs)!r})")
+        with mock.patch("subprocess.run") as launch, mock.patch("subprocess.check_output") as output, self.assertRaisesRegex(ValueError, "Edit"):
+            exec(portable, {})
+        launch.assert_not_called()
+        output.assert_not_called()
+        self.assertFalse((self.active / "state.sqlite3").exists())
+
+    def test_unrecognized_input_names_are_reported_without_reading_their_contents(self):
+        self.inputs.mkdir()
+        (self.inputs / "wrong-name.txt").write_text("fixture contents must not be printed")
+        with self.assertRaises(ValueError) as failure:
+            kaggle_ui.prepare_store(self.active, self.store, self.inputs)
+        self.assertIn("wrong-name.txt", str(failure.exception))
+        self.assertIn("Edit", str(failure.exception))
+        self.assertNotIn("fixture contents", str(failure.exception))
+        self.assertFalse((self.active / "state.sqlite3").exists())
