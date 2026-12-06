@@ -44,6 +44,8 @@ Không chạy đồng thời hai VM hoặc Windows và Colab trên cùng một n
 
 Nếu lưu checkpoint lỗi, lượt chạy dừng và giữ bản tốt trước đó; không tiếp tục âm thầm tích lũy công việc chưa sao lưu. Xem log, xử lý kết nối/quota Drive rồi Run all lại. Chưa có checkpoint và hủy hộp chọn file sẽ dừng trước khi thu thập, không tự bắt đầu từ số 0.
 
+Lỗi nguồn tạm thời vẫn nghỉ 300 giây. Giới hạn 12 lỗi chỉ áp dụng khi **liên tiếp không có tiến độ đã commit**, dựa trên data revision và cursor, không phải tổng số lỗi trong phiên. Có tiến độ thì bộ đếm đứng yên được đặt lại; timestamp/error heartbeat không được tính là tiến độ. Phiên vẫn giới hạn 4 giờ. Sự kiện `source_retry` in nguyên nhân và bộ đếm để không phải đoán chỉ từ thông báo mạng chung. Xác minh trình duyệt MusicBrainz vẫn được tôn trọng; thay đổi này không vượt bước xác minh và không tăng tần suất gọi API.
+
 API vẫn có thời gian chờ, giới hạn tần suất và có thể yêu cầu xác minh trình duyệt. Chuyển máy giúp giảm việc giữ máy cá nhân bật và chuyển nơi lưu; không bảo đảm tốc độ tăng hoặc hết lỗi truy cập nguồn.
 
 ## Kiểm thử

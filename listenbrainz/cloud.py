@@ -268,15 +268,31 @@ def ready(state):
         return False
 
 
-def report_progress(state, store, checkpoint=None, *, event="progress", session_code=None, persist=True):
-    """A compact display snapshot; never queries or mutates the collection DB."""
-    view = {}
+def collection_marker(state):
+    """Committed work only: UI timestamps and error messages do not count."""
+    database = Path(state).resolve() / "state.sqlite3"
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            rows = db.execute("SELECT key,value FROM meta WHERE key IN ('data_revision','scan_cursor','feedback_seed_cursor') ORDER BY key").fetchall()
+        return json.dumps({key: json.loads(value) for key, value in rows}, sort_keys=True)
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+
+
+def progress_view(state):
     path = Path(state) / "progress.json"
     try:
         if path.stat().st_size <= 256 * 1024:
-            view = json.loads(path.read_text(encoding="utf-8"))
+            value = json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
     except (OSError, ValueError, TypeError):
         pass
+    return {}
+
+
+def report_progress(state, store, checkpoint=None, *, event="progress", session_code=None, persist=True):
+    """A compact display snapshot; never queries or mutates the collection DB."""
+    view = progress_view(state)
     report = {"time_vn": datetime.now(timezone(timedelta(hours=7))).strftime("%d/%m %H:%M:%S"),
               "event": event, "status": view.get("status", "starting"), "phase": view.get("phase", "initializing"),
               "profiles": f"{view.get('users_checked', 0)}/{view.get('users_discovered', 0)}",
@@ -285,6 +301,7 @@ def report_progress(state, store, checkpoint=None, *, event="progress", session_
               "recordings": f"{view.get('recordings_checked', 0)}/{view.get('recordings_total', 0)}",
               "artists": f"{view.get('artists_checked', 0)}/{view.get('artists_total', 0)}",
               "source_progress_updated_at_utc": view.get("updated_at_utc"),
+              "last_error": str(view["last_error"])[:2000] if view.get("last_error") else None,
               "last_saved_at_utc": checkpoint.get("created_at_utc") if checkpoint else None,
               "saved_profiles": checkpoint.get("profiles_checked") if checkpoint else None,
               "session_code": session_code}
@@ -313,7 +330,8 @@ def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
     with writer_lock(state / ".cloud-session"):
         deadline = time.monotonic() + hours * 3600
         backup_due = report_due = next_start = 0
-        retries, child, session_code, problem = 0, None, 0, None
+        stalled_failures, child, session_code, problem = 0, None, 0, None
+        last_marker = collection_marker(state)
         command = command or [sys.executable, "-X", "utf8", "-B", str(ROOT / "pipeline.py"), "run", "--state", str(state)]
         def save():
             if storage_check:
@@ -348,11 +366,23 @@ def run_session(state, store, *, hours=4, interval=180, progress_interval=600,
                     child = subprocess.Popen(command, cwd=ROOT)
                 code = child.poll() if child is not None else None
                 if code is not None:
-                    if code != 2 or retries >= 12:
+                    if code != 2:
                         session_code = code
                         return code
-                    retries += 1
-                    print("Temporary source/network error; waiting 300 seconds before resume", flush=True)
+                    marker = collection_marker(state)
+                    advanced = marker is not None and marker != last_marker
+                    stalled_failures = 0 if advanced else stalled_failures + 1
+                    if marker is not None:
+                        last_marker = marker
+                    detail = progress_view(state).get("last_error")
+                    print(json.dumps({"event": "source_retry", "committed_progress": advanced,
+                                      "stalled_failures": stalled_failures, "stalled_limit": 12,
+                                      "retry_after_seconds": 300 if stalled_failures < 12 else None,
+                                      "reason": str(detail)[:2000] if detail else "Temporary source/network error; see progress.json"}, ensure_ascii=False), flush=True)
+                    if stalled_failures >= 12:
+                        print("Stopping after 12 consecutive failures without committed progress; final checkpoint follows.", flush=True)
+                        session_code = 2
+                        return 2
                     next_start = time.monotonic() + 300
                     child = None
                     # Stay in this scheduler: backup/report timers continue
