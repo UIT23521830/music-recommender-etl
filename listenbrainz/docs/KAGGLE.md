@@ -71,3 +71,7 @@ Lệnh kiểm tra bản mới nhất, fallback bản trước khi cần và ch�
 Giữ giới hạn cũ: state 4 GiB, database 2 GiB, checkpoint store 4 GiB, kết quả 4 GiB và dự trữ ổ 5 GiB. ZIP là một bản sao nén bổ sung, tối đa xấp xỉ kích thước database; cần chỗ cho cả ZIP cũ, bản tạm và scratch khi thay thế. Gặp thiếu chỗ thì dừng và giữ cặp checkpoint tốt trước đó. Không mang cache hoặc dump lớn vào Input/Output, không tự xóa file của Dataset khác.
 
 Kiểm thử local/CI dùng fixture: chọn bản mới nhất từ nhiều Input, nhận cặp và ZIP, fallback bản hỏng, giữ nguyên Input, khôi phục cursor và tiếp tục không trùng, không reset database đang có, lịch backup/report, chặn Input thiếu/không có plan và giữ ZIP cũ khi đóng gói lỗi. Chưa coi các kiểm thử này là xác nhận đã chạy batch thực tế trên tài khoản Kaggle của bạn.
+
+## Hồ sơ MusicBrainz bị ẩn do khóa spam
+
+Trang chính thức có thông báo `Blocked spam account` và xác nhận profile bị ẩn được lưu là `unavailable`, kèm lý do và provenance, rồi xử lý user tiếp theo. Chỉ nhận dạng khi heading khớp tài khoản được yêu cầu; không áp dụng cho trang xác minh hoặc HTML lạ. Trang không nhận dạng được vẫn dừng để rà soát, nhưng lỗi có thêm URL/title để chẩn đoán.

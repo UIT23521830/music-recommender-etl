@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import json
 import re
 import tarfile
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 import requests
@@ -109,7 +109,17 @@ def parse_profile(html, url):
         )
     table = soup.select_one("table.profileinfo")
     if table is None:
-        raise ValueError("MusicBrainz profile layout changed or response is not a profile")
+        page = soup.select_one("#page")
+        heading = page.find("h1") if page else None
+        notice = page.find("h2", string="Blocked spam account") if page else None
+        explanation = notice.find_next_sibling("p") if notice else None
+        target = urlsplit(url)
+        expected_name = unquote(target.path[len("/user/"):]) if target.path.startswith("/user/") else ""
+        if (target.hostname == "musicbrainz.org" and expected_name and heading and
+                heading.get_text(" ", strip=True).casefold() == expected_name.casefold() and explanation and
+                explanation.get_text(" ", strip=True).startswith("This user was blocked and their profile is hidden")):
+            return {"profile_unavailable_reason": "musicbrainz_blocked_spam_account", "profile_hidden": True}
+        raise ValueError(f"MusicBrainz profile layout changed or response is not a profile; url={url}; title={title[:160]!r}")
     fields, places = {}, []
     for row in table.select("tr"):
         heading, value = row.find("th"), row.find("td")
@@ -141,6 +151,9 @@ def profile_basics(http, name, data):
     data.update(profile)
     data["profile_url"] = profile_url
     data["profile_observed_at_utc"] = source["fetched_at_utc"]
+    if profile.get("profile_unavailable_reason"):
+        data["reason"] = profile["profile_unavailable_reason"]
+        return "unavailable", None
     if profile["age"] is None or not profile["gender"] or not profile["location_links"]:
         data["reason"] = "public_demographic_field_missing"
         return "ineligible", None
