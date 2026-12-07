@@ -195,6 +195,17 @@ def publish(state, force=False):
             return 'mapped' if linked_record(rec) else 'artist_or_recording_core_missing'
         return "complete" if complete_record(rec) else "metadata_incomplete"
 
+    @lru_cache(maxsize=512)
+    def verified_msid_evidence(name, msid, mid):
+        # A link we derived must have a source-mapped listen that survived the
+        # same quality checks; an unverified or circular derived link is not proof.
+        for row in state.db.execute("""SELECT l.data FROM listens l JOIN users u ON u.numeric_id=l.user_id
+                WHERE u.name=? AND l.recording_mbid=? AND json_extract(l.data,'$.recording_msid')=?
+                  AND json_extract(l.data,'$.source_recording_mbid') IS NOT NULL""", (name,mid,msid)):
+            if quality(json.loads(row[0])) == accepted:
+                return True
+        return False
+
     def complete_feedback(name):
         selected = None
         for row in state.db.execute("SELECT * FROM feedback WHERE name=? AND score=1 ORDER BY recording_mbid,created DESC", (name,)):
@@ -202,15 +213,19 @@ def publish(state, force=False):
             if mid == selected:
                 continue
             rec = get_record(mid)
+            evidence = json.loads(row['data'])
+            if (new_mode and evidence.get('mapping_resolution') == 'same_user_unique_msid'
+                    and not verified_msid_evidence(name,row['recording_msid'],mid)):
+                continue
             if (mid and (available or row["recording_msid"]) and row["created"] is not None
                     and (linked_record(rec) if available else complete_record(rec))):
                 selected = mid
                 item = {"user_id": name, "recording_mbid": mid, "recording_msid": row["recording_msid"],
-                        "score": 1, "created": row["created"], "source": json.loads(row["data"])["source"]}
+                        "score": 1, "created": row["created"], "source": evidence["source"]}
                 if new_mode:
                     item.update(mapping_validation='feedback_mbid_resolves_to_recording_and_artists',
-                                source_recording_mbid=json.loads(row['data']).get('recording_mbid'),
-                                mapping_resolution=json.loads(row['data']).get('mapping_resolution', 'feedback_recording_mbid'),
+                                source_recording_mbid=evidence.get('recording_mbid'),
+                                mapping_resolution=evidence.get('mapping_resolution', 'feedback_recording_mbid'),
                                 missing_fields=['recording_msid'] if not row['recording_msid'] else [])
                 yield item
 

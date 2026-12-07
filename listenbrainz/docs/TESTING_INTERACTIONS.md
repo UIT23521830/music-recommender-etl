@@ -2,14 +2,14 @@
 
 ## Kiểm thử tự động
 
-**124 kiểm thử pass trên Windows, Python 3.13.2**, chạy từ đúng cây mã chuẩn bị xuất bản, tổng thời gian lần cuối 64,104 giây. Gồm 103 kiểm thử cũ, 20 kiểm thử policy/field/mapping/resume mới và một phép thử HTTP đầu-cuối cho interactions. `python -X utf8 -B run_tests.py` tạo báo cáo riêng tại `test-results/unit-tests.json`; báo cáo chứa dữ liệu máy cục bộ không được commit. GitHub Actions kiểm tra Linux/Windows và cài package trên mỗi push có thay đổi pipeline.
+**126 kiểm thử pass trên Windows, Python 3.13.2**, chạy từ đúng cây mã chuẩn bị xuất bản, tổng thời gian lần cuối 100,024 giây. Gồm 103 kiểm thử cũ, 22 kiểm thử policy/field/mapping/resume mới và một phép thử HTTP đầu-cuối cho interactions. `python -X utf8 -B run_tests.py` tạo báo cáo riêng tại `test-results/unit-tests.json`; báo cáo chứa dữ liệu máy cục bộ không được commit. GitHub Actions kiểm tra Linux/Windows và cài package trên mỗi push có thay đổi pipeline.
 
 Đã kiểm tra:
 
 - Checkpoint cũ không có policy vẫn giữ quy tắc demographic; đổi mode/ngưỡng/completeness/activity metric trên checkpoint bị từ chối, cursor không bị reset.
 - Candidate interactions không gọi HTML hồ sơ/area MusicBrainz; thiếu MSID feedback không tự loại user ở chế độ available.
 - Feedback lỗi giữa trang tiếp tục ở offset đã commit, không nhân đôi. Hai love trỏ cùng canonical recording chỉ tính một.
-- MSID duy nhất trong cùng user nối được MBID thiếu, giữ ID nguồn và phương pháp; MSID mâu thuẫn không tự nối.
+- MSID duy nhất trong cùng user nối được MBID thiếu, giữ ID nguồn và phương pháp; MSID mâu thuẫn không tự nối. Love suy ra qua MSID chỉ tính khi lượt nghe làm bằng chứng qua kiểm tra cuối; kiểm thử cả ca đủ bằng chứng và ca chỉ có liên kết suy ra vòng tròn.
 - Điều kiện lịch sử trước metadata hoãn được request không cần thiết mà không xóa sự kiện.
 - Mapping khác nhãn remix bị loại; descriptor thiếu có thể giữ trong available nhưng bị loại trong complete. Nghệ sĩ thiếu country không chặn available.
 - Ngưỡng 500 là exclusive; span và số ngày UTC hoạt động được tách riêng.

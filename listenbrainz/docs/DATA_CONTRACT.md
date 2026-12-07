@@ -36,7 +36,7 @@ Các cột provenance gồm `source_recording_mbid`, `source_release_mbid`, `sou
 | created | integer | Unix seconds UTC từ nguồn |
 | recording_msid | UUID string hoặc null | Không bắt buộc ở `available` |
 
-Gộp mỗi user + canonical recording, giữ quan sát mới nhất theo created. Hai MBID cũ redirect về cùng recording chỉ tính một love. Giữ `source_recording_mbid`, `mapping_resolution`, `source`, `missing_fields`. Nối MSID chỉ từ bằng chứng cùng tài khoản. `mapping_validation` của feedback chỉ là mã đích tra được, không phải xác minh độc lập ý định người dùng bằng audio/tên bài.
+Gộp mỗi user + canonical recording, giữ quan sát mới nhất theo created. Hai MBID cũ redirect về cùng recording chỉ tính một love. Giữ `source_recording_mbid`, `mapping_resolution`, `source`, `missing_fields`. Nối MSID chỉ từ bằng chứng cùng tài khoản; love được suy ra theo cách này chỉ được tính khi có lượt nghe mang MBID nguồn tương ứng cũng qua kiểm tra chất lượng cuối. Không dùng liên kết suy ra vòng tròn làm chứng cứ. `mapping_validation` của feedback chỉ là mã đích tra được, không phải xác minh độc lập ý định người dùng bằng audio/tên bài.
 
 ## Recording — recordings.jsonl
 

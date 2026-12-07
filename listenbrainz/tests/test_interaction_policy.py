@@ -288,6 +288,20 @@ class InteractionExportTests(Isolated):
             self.state.db.execute('UPDATE feedback SET recording_mbid=?', (SONG1,))
         self.assertEqual(export.publish(self.state)['users_qualified'], 0)
 
+    def test_derived_feedback_without_verified_source_listen_does_not_count(self):
+        self.fixture()
+        with self.state.db:
+            self.state.db.execute("UPDATE feedback SET recording_msid=?,data=json_set(data,'$.mapping_resolution','same_user_unique_msid') WHERE recording_mbid=?", (MSID,SONG2))
+            self.state.db.execute("UPDATE listens SET data=json_set(data,'$.source_recording_mbid',NULL) WHERE recording_mbid=?", (SONG2,))
+        self.assertEqual(export.publish(self.state)['users_qualified'], 0)
+
+    def test_derived_feedback_with_verified_source_listen_counts(self):
+        self.fixture()
+        with self.state.db:
+            self.state.db.execute("UPDATE feedback SET recording_msid=?,data=json_set(data,'$.mapping_resolution','same_user_unique_msid') WHERE recording_mbid=?", (MSID,SONG2))
+            self.state.db.execute("UPDATE listens SET data=json_set(data,'$.recording_msid',?) WHERE recording_mbid=?", (MSID,SONG2))
+        self.assertEqual(export.publish(self.state)['users_qualified'], 1)
+
     def test_span_and_distinct_active_days_are_separate_policies(self):
         self.fixture(activity_metric='active-days')
         with self.state.db:
