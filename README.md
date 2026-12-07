@@ -1,23 +1,25 @@
 # Music Recommender ETL
 
-**Quy tắc mới nhất — 2.3.0:** giữ bài khi user **love (`score=1`) HOẶC nghe >500 lần hợp lệ**; gắn `is_loved`, `is_high_frequency`, `selection_reason` (`love_only`, `high_frequency_only`, `both`). Hoạt động >60 ngày tính từ **toàn bộ lịch sử snapshot trước lọc**. Không yêu cầu user có >=2 love. Có bảng `preferences.jsonl` và README giải thích cờ ngay trong bộ xuất. State mới `state-preferences`; [định nghĩa và hướng dẫn](listenbrainz/docs/PREFERENCES.md). Các đoạn mô tả 2.2/complete-case bên dưới là quy tắc cũ, chỉ dùng để resume checkpoint tương ứng.
+**Bản hiện tại — 2.4.0:** thu love (`score=1`), bài được chính user nghe >500 lần và hate (`score=-1`) có nhãn riêng. Khoảng hoạt động >60 ngày tính từ toàn bộ lịch sử snapshot trước lọc. Có đúng hai chế độ chạy mới: có hoặc không có nhân khẩu học. Một notebook dùng được cho cả lần đầu chưa có checkpoint và các lần sau có private Input.
 
 [![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
-Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
+Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love/hate, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
 
-## Hai chế độ và bản chạy mới
+## Hai bản Kaggle hiện tại
 
-**Bản 2.2.0:** mặc định mới đếm **>500 lượt cho từng cặp user–recording**, giữ hết lượt của cặp đạt. Tổng 300+300 trên hai bài không đạt; không cộng lượt giữa các user. [Quy tắc và ví dụ](listenbrainz/docs/PAIR_THRESHOLD.md). State mới `state-interactions-pairs`; checkpoint cũ giữ quy tắc cũ khi resume rõ đường dẫn.
+| Bản | Nhân khẩu học người nghe | Notebook |
+| --- | --- | --- |
+| Không nhân khẩu học | Không đọc/lọc tuổi, giới tính, quốc gia | [Tải notebook](listenbrainz/notebooks/music_kaggle_without_demographics.ipynb) |
+| Có nhân khẩu học | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Tải notebook](listenbrainz/notebooks/music_kaggle_with_demographics.ipynb) |
 
-- **`interactions`:** không đọc/lọc tuổi, giới tính, quốc gia người nghe. Mặc định giữ tất cả lượt của từng cặp user–recording có >500 lượt nghe đã mapping, khoảng đầu–cuối >60 ngày, ít nhất 2 recording love khác nhau; thu mọi field và giữ trạng thái thiếu metadata. Có tùy chọn `complete` nếu chỉ nhận bản ghi đầy đủ.
-- **`demographic`:** giữ bộ lọc complete-case, notebook và checkpoint cũ. State không có policy vẫn dùng chế độ cũ. Hai chế độ không dùng chung cursor; đổi chế độ/ngưỡng trên checkpoint sẽ bị từ chối.
+Cả hai dùng cùng quy tắc: bài dương khi user love **HOẶC** chính user nghe bản thu >500 lần sau mapping/làm sạch; user hoạt động >60 ngày từ toàn lịch sử trước lọc, không yêu cầu >=2 love. Hate của user đạt điều kiện được thêm riêng, không áp ngưỡng >500 cho bài hate. Metadata available giữ null/[] cho descriptor thiếu; recording/nghệ sĩ phải nối được. Không giới hạn ở mẫu 50 user.
 
-**Kaggle lần đầu:** [notebook start interactions](listenbrainz/notebooks/listenbrainz_interactions_kaggle_start.ipynb), CPU + Internet + Private → Save & Run All. **Các lần sau:** [notebook resume interactions](listenbrainz/notebooks/listenbrainz_interactions_kaggle.ipynb), Add Input là Output mới nhất đã lưu thành công. **Colab:** [mở interactions trong Colab](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_interactions_colab.ipynb), tự lưu vào Drive riêng.
+**Lần đầu:** CPU + Internet + Private, giữ `FIRST_RUN=True`, không cần Input → Save & Run All. **Lần sau:** tạo private Dataset từ `checkpoint-latest.zip` mới nhất trong Output đã lưu thành công, Add Input, đặt `FIRST_RUN=False` → Save & Run All. Không cần đổi notebook. Khôi phục luôn được ưu tiên; sai mode/hỏng checkpoint thì dừng, không reset.
 
-[Thiết kế và hướng dẫn](listenbrainz/docs/INTERACTIONS.md) · [Hợp đồng các trường và mapping](listenbrainz/docs/DATA_CONTRACT.md). Local mới: `listenbrainz-etl run --mode interactions`; theo dõi `watch.ps1 -Mode interactions -IntervalSeconds 600`. Không tự khởi chạy quét lớn khi push. Backup khoảng 3 phút, log 10 phút; trần dung lượng vẫn áp dụng, không bảo đảm toàn nguồn vừa trong SQLite 2 GiB.
+[Hướng dẫn từng bước, tiến độ và giới hạn lưu trữ](listenbrainz/docs/KAGGLE_V4.md). Checkpoint local khoảng 3 phút/lần, log 10 phút/lần, một batch 10 giờ. Chỉ version/Output đã lưu thành công là bản bền vững; VM bị hủy có thể mất tiến độ chưa xuất Output. State 4 GiB, SQLite 2 GiB, kho checkpoint 4 GiB, dự trữ ổ 5 GiB; toàn nguồn có thể cần backend lớn hơn. Không tải full TAR xuống ổ và không tự thu dữ liệu khi push GitHub.
 
-Các mục notebook và quy tắc complete-case cũ bên dưới vẫn dành cho nhánh `demographic`.
+Policy v4 và hai chế độ dùng state riêng. Notebook cũ v1/v2/v3 giữ lại chỉ để resume nguyên quy tắc trước đó; không tự chuyển cursor cũ thành dữ liệu love/hate v4.
 
 ## Cấu trúc
 
@@ -28,7 +30,8 @@ listenbrainz/
   cloud.py             # Điều phối phiên và backup/restore
   colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   kaggle_ui.py         # Khôi phục Input và đóng gói Output cho batch Kaggle
-  interactions_ui.py   # Start/resume bộ không nhân khẩu học, kiểm tra policy
+  kaggle_workflow.py    # Hai mode v4; first-run/resume và kiểm tra policy
+  interactions_ui.py   # Tương thích checkpoint interactions trước v4
   lb_etl/              # I/O, state, profiles, scan, metadata, export
   configs/             # Cấu hình mẫu, không chứa key
   notebooks/           # Notebook Colab và Kaggle
@@ -37,13 +40,11 @@ listenbrainz/
 .github/workflows/     # Kiểm thử Linux/Windows và cài package
 ```
 
-## Kaggle dự phòng
+## Checkpoint và notebook trước v4
 
-[Notebook Kaggle](listenbrainz/notebooks/listenbrainz_kaggle.ipynb) · [Hướng dẫn chuyển checkpoint và Save & Run All](listenbrainz/docs/KAGGLE.md)
+[Hướng dẫn chuyển checkpoint cũ](listenbrainz/docs/KAGGLE.md) chỉ áp dụng cho notebook/checkpoint trước v4. Chọn hai notebook trong bảng trên khi bắt đầu bộ mới có love/hate. Không trộn checkpoint giữa hai mode hoặc giữa các policy.
 
-Gắn checkpoint Colab mới nhất làm private Input, chọn CPU và Internet, rồi Save Version → Save & Run All. Backup local khoảng 3 phút/lần, báo tiến độ 10 phút/lần; batch chủ động kết thúc sau 10 giờ để chừa thời gian lưu Output. Lần sau gắn Output của version đã lưu làm Input để tiếp tục. Checkpoint local chỉ bền vững sau khi Kaggle lưu version thành công; không đồng bộ Drive trong lúc chạy. Không chạy đồng thời với Colab.
-
-## Chạy trên Colab
+## Colab và checkpoint trước v4
 
 [Mở notebook trong Colab](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_colab.ipynb) · [Hướng dẫn chuyển checkpoint và dùng Drive](listenbrainz/docs/CLOUD.md)
 
@@ -53,7 +54,7 @@ Chọn CPU, bấm **Runtime → Run all**, cấp quyền Drive và lần đầu 
 
 ```mermaid
 flowchart LR
-  F[Feedback dump công khai] --> P[Xét hồ sơ và love]
+  F[Feedback dump công khai] --> P[Identity + love/hate; tùy chọn nhân khẩu]
   P --> S[Quét Spark TAR qua HTTP Range]
   S --> D[(SQLite và cursor giao dịch)]
   D --> M[MusicBrainz metadata và kiểm tra mapping]
@@ -77,7 +78,7 @@ Python 3.11 trở lên. Từ thư mục gốc của repo:
 cd listenbrainz
 python -X utf8 -m pip install .
 python -X utf8 -B run_tests.py
-listenbrainz-etl run --state state
+listenbrainz-etl run --mode interactions --include-hates
 ```
 
 `listenbrainz-cloud` cung cấp các lệnh `snapshot`, `restore`, `run` và `bundle` cho phiên cloud. Có thể tiếp tục dùng `python pipeline.py`/`python cloud.py` nếu không cài entrypoint.
@@ -86,13 +87,15 @@ Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. L�
 
 ## Hiệu năng
 
-Bước hồ sơ xét thông tin công khai trước khi gọi listen-count. Feedback lấy 1.000 mục/trang, có cursor giao dịch. Kiểm tra dung lượng dùng directory-entry metadata; quét lịch sử lọc user trong Arrow trước khi tạo đối tượng Python và ghi SQLite theo lô. Điều kiện dữ liệu, provenance, chống trùng và hạn mức ổ đĩa vẫn giữ nguyên. Có benchmark offline chạy lại được và đối chiếu một member dump thật với thuật toán cũ. Xem [phép đo và giới hạn](listenbrainz/docs/PERFORMANCE.md).
+Bản không nhân khẩu học bỏ toàn bộ HTML hồ sơ MusicBrainz. Bản có nhân khẩu học kiểm tra trường công khai trước khi thu lịch sử. Love lấy 1.000 mục/trang; hate lấy 200 mục/trang có tên nguồn, có cursor riêng cho từng score và giao dịch; số love/hate tiến độ cập nhật theo batch thay vì đếm lại toàn bảng. Kiểm tra dung lượng dùng directory-entry metadata; quét lịch sử lọc user trong Arrow trước khi tạo đối tượng Python và ghi SQLite theo lô. Điều kiện dữ liệu, provenance, chống trùng và hạn mức ổ đĩa vẫn giữ nguyên. Có benchmark offline chạy lại được và đối chiếu một member dump thật với thuật toán cũ. Xem [phép đo và giới hạn](listenbrainz/docs/PERFORMANCE.md).
 
 ## Điều kiện và đầu ra
 
-Bộ nghiêm ngặt yêu cầu cùng user có tuổi, giới tính, country công khai; trên 500 lượt nghe đầy đủ; khoảng từ lượt đầu đến lượt cuối giữ lại trên 60 ngày; ít nhất hai bài love riêng biệt với metadata cần thiết. Không yêu cầu 60 ngày hoạt động khác nhau. Thông tin công khai là dữ liệu tự khai/cộng đồng, không phải xác minh danh tính.
+User được phát hiện từ feedback dump đã ghim, không phải toàn bộ tài khoản ListenBrainz. Hai mode v4 cùng điều kiện bài và hoạt động ở trên; bản có nhân khẩu học thêm hồ sơ công khai tự khai. Quét HTTP Range giữ cursor giao dịch, không hứa toàn nguồn vừa trong quota hoặc có đủ số user mong muốn.
 
-`state/LATEST.json` trỏ đến generation đã kiểm tra gồm `users.jsonl`, `listens.jsonl`, `feedback.jsonl`, `recordings.jsonl`, `artists.jsonl`, `users-all-candidates.jsonl`, `listens-all-mapped.jsonl` và manifest. All-mapped vẫn chứa các bản ghi có cờ thiếu metadata; dùng tập nghiêm ngặt khi cần dữ liệu đủ trường. Không bảo đảm nguồn có đủ 1.000 user đạt toàn bộ điều kiện.
+`LATEST.json` trỏ tới generation đã kiểm tra: users, preferences, listens, feedback, recordings, artists, hates, listens-hated, hate-audit, hate-user-coverage, users-all-candidates và listens-all-mapped; mỗi bảng là JSONL. Có README và manifest SHA-256. `feedback` chứa cả score=1/-1; `preferences` là dương; `hates` có `is_hated=true`. Hate chưa mapping vẫn trong audit, không tạo lượt nghe giả. `also_in_positive_preferences` và thời điểm nguồn phân biệt các quan sát mâu thuẫn. Xem [hợp đồng v4](listenbrainz/docs/KAGGLE_V4.md#đầu-ra).
+
+Local trong `listenbrainz/`: dùng `python pipeline.py run --mode interactions --include-hates` hoặc `--mode demographic --include-hates`. Khi resume chỉ truyền `--state` đúng bộ đã khởi tạo; policy được đóng băng. Lệnh không có `--include-hates` còn phục vụ checkpoint cũ.
 
 ## Kiểm thử và phạm vi
 

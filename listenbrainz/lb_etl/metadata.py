@@ -269,14 +269,17 @@ def select_metadata_candidates(state):
                              (contract['min_listens_exclusive'], contract['min_activity_days_exclusive']))
         # Every referenced recording is retained if any potentially qualified user
         # listened to it or loved it. No normalized evidence is deleted.
-        state.db.execute("""UPDATE recordings SET status='deferred_history'
+        query = """UPDATE recordings SET status='deferred_history'
           WHERE status='pending' AND mbid NOT IN (
             SELECT l.recording_mbid FROM listens l JOIN candidate_metrics m ON m.user_id=l.user_id
               WHERE m.passes=1 AND l.recording_mbid IS NOT NULL
             UNION
             SELECT f.recording_mbid FROM feedback f JOIN users u ON u.name=f.name
               JOIN candidate_metrics m ON m.user_id=u.numeric_id
-              WHERE m.passes=1 AND f.score=1 AND f.recording_mbid IS NOT NULL)""")
+              WHERE m.passes=1 AND f.score=1 AND f.recording_mbid IS NOT NULL)"""
+        if contract.get('include_hates'):
+            query = query.replace('f.score=1', 'f.score IN (1,-1)')
+        state.db.execute(query)
         state.set('metadata_selection_done', True)
         state.bump_revision()
     state.snapshot('metadata_selection', users_history_candidates=state.db.execute('SELECT COUNT(*) FROM candidate_metrics WHERE passes=1').fetchone()[0],
@@ -287,7 +290,7 @@ def enrich(state, http, max_items=None, release_limit=10, wikidata=True):
     if state.get("metadata_done"):
         return True
     contract = policy.current(state)
-    if contract['mode'] == 'interactions':
+    if policy.modern(contract):
         resolve_local_msids(state)
         select_metadata_candidates(state)
     handled = 0
@@ -298,7 +301,7 @@ def enrich(state, http, max_items=None, release_limit=10, wikidata=True):
             state.progress(force=True, current_mbid=requested)
             if table == 'recordings':
                 data = (recording(http, state, requested, release_limit, release_validation=contract['release_validation'])
-                        if contract['mode'] == 'interactions' else recording(http, state, requested, release_limit))
+                        if policy.modern(contract) else recording(http, state, requested, release_limit))
             else:
                 data = artist(http, requested, wikidata)
             canonical = data.get("recording_mbid", requested) if table == "recordings" else requested

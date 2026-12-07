@@ -162,6 +162,7 @@ class PublicationReviewTests(Isolated):
 
 class LocalHttpIntegrationTests(Isolated):
     MODE = None
+    INCLUDE_HATES = False
     SCOPE = 'user'
     SELECTION = 'listen-threshold'
 
@@ -207,7 +208,10 @@ class LocalHttpIntegrationTests(Isolated):
                 elif path.endswith("/stats/"):
                     body = {"user": {"name": "fixture-user", "id": 2}}
                 elif path.endswith("/get-feedback"):
-                    body = {"total_count": 2, "feedback": [{"user_id": "fixture-user", "recording_mbid": mid, "recording_msid": MSID, "score": 1, "created": 1_500_000_000} for mid in (SONG1, SONG2)]}
+                    if 'score=-1' in self.path:
+                        body = {'total_count':1,'feedback':[{'user_id':'fixture-user','recording_mbid':SONG2,'recording_msid':MSID,'score':-1,'created':1_600_000_000}]}
+                    else:
+                        body = {"total_count": 2, "feedback": [{"user_id": "fixture-user", "recording_mbid": mid, "recording_msid": MSID, "score": 1, "created": 1_500_000_000} for mid in (SONG1, SONG2)]}
                 elif "/recording/" in path:
                     mid = path.split("/")[-1]
                     if mid == SONG2 and counts[path] == 1:
@@ -247,6 +251,8 @@ class LocalHttpIntegrationTests(Isolated):
         if self.MODE:
             # Regression for the previous per-user policy remains explicit.
             args += ['--mode', self.MODE, '--listen-scope', self.SCOPE,'--selection-rule',self.SELECTION]
+        if self.INCLUDE_HATES:
+            args += ['--include-hates']
         try:
             with mock.patch.object(requests.adapters.HTTPAdapter, "send", new=local_send), mock.patch("lb_etl.io.pause"):
                 self.assertEqual(pipeline.main(args + ["--max-batches", "1"]), 0)
@@ -262,11 +268,16 @@ class LocalHttpIntegrationTests(Isolated):
                 self.assertEqual(before, counts)
                 self.assertEqual(len(list((self.root / "exports").iterdir())), 1)
                 self.assertFalse((self.root / "feedback-source.tar.zst").exists())
+                if self.INCLUDE_HATES:
+                    self.assertEqual(result['version'],4)
+                    self.assertEqual(result['files']['hates.jsonl']['rows'],1)
+                    self.assertEqual(result['files']['feedback.jsonl']['rows'],3)
+                    self.assertEqual(result['files']['listens-hated.jsonl']['rows'],0)
                 if self.MODE == 'interactions':
                     self.assertFalse(any('/musicbrainz.org/user/' in p or '/area/' in p or '/release/' in p for p in counts))
                     self.assertEqual(result['collection_mode'], 'interactions')
                     if self.SELECTION == 'love-or-frequent':
-                        self.assertEqual(result['version'],3)
+                        self.assertEqual(result['version'],4 if self.INCLUDE_HATES else 3)
                         self.assertEqual(result['files']['preferences.jsonl']['rows'],2)
                         self.assertEqual(result['flag_documentation'],'README.md')
         finally:
@@ -288,3 +299,11 @@ class PreferenceHttpIntegrationTests(LocalHttpIntegrationTests):
     MODE = 'interactions'
     SCOPE = 'user-recording'
     SELECTION = 'love-or-frequent'
+
+
+class LoveHateHttpIntegrationTests(PreferenceHttpIntegrationTests):
+    INCLUDE_HATES = True
+
+
+class DemographicLoveHateHttpIntegrationTests(LoveHateHttpIntegrationTests):
+    MODE = 'demographic'

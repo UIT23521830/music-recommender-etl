@@ -31,7 +31,7 @@ LOG = logging.getLogger("listenbrainz.etl")
 def ensure_plan(state, http, args):
     plan = state.get("plan")
     if plan:
-        if plan.get("pipeline_version") not in ('2.0.0','2.1.0','2.2.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
+        if plan.get("pipeline_version") not in ('2.0.0','2.1.0','2.2.0','2.3.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
             raise ValueError("State belongs to a different pipeline version/batch policy; use a new state directory")
         for flag, key in (("listens_url", "listens"), ("feedback_url", "feedback")):
             if getattr(args, flag, None) and getattr(args, flag) != plan["sources"][key]["url"]:
@@ -48,7 +48,7 @@ def ensure_plan(state, http, args):
     plan = {"pipeline_version": __version__, "created_at_utc": utcnow(), "batch_size": BATCH_SIZE,
             "sources": sources, "release_checks": getattr(args, "release_checks", 10),
             "wikidata": (not args.no_wikidata if getattr(args, 'no_wikidata', None) is not None
-                         else contract['mode'] == 'demographic'),
+                         else contract['mode'] == 'demographic' and not contract.get('include_hates')),
             "scope": ('One pinned full listens snapshot of feedback-seeded accounts; no demographic profile requests'
                       if contract['mode'] == 'interactions' else
                       "One pinned public full listens snapshot; separately timestamped public feedback/profile observations"),
@@ -180,6 +180,7 @@ def main(argv=None):
     for name in ('init', 'run', 'probe', 'export'):
         command = commands[name]
         command.add_argument('--mode', choices=policy.MODES, help='Omit to resume the existing policy; new default is legacy demographic')
+        command.add_argument('--include-hates', action='store_true', default=None, help='New v4 state: collect explicit score=1 and score=-1, with the same OR rules in both modes')
         command.add_argument('--metadata-policy', choices=('available', 'complete'))
         command.add_argument('--release-validation', choices=('recording', 'tracklist'))
         command.add_argument('--min-listens', type=int, help='Retained count per user-recording (new interactions default), or per user for legacy scope; exclusive, default 500')
@@ -203,7 +204,9 @@ def main(argv=None):
     # Explicit new mode gets an independent default; old invocations keep state/.
     if args.state is None:
         folder = 'state'
-        if getattr(args,'mode',None) == 'interactions':
+        if getattr(args, 'include_hates', None):
+            folder = 'state-with-demographics-v4' if getattr(args, 'mode', None) != 'interactions' else 'state-without-demographics-v4'
+        elif getattr(args,'mode',None) == 'interactions':
             folder = ('state-interactions' if getattr(args,'listen_scope',None) == 'user' else
                       'state-interactions-pairs' if getattr(args,'selection_rule',None) == 'listen-threshold' else 'state-preferences')
         args.state = ROOT / folder

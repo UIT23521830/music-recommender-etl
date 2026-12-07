@@ -12,7 +12,7 @@ import requests
 import zstandard
 
 from .dump import download_feedback
-from .io import MIB, utcnow
+from .io import MIB, utcnow, sha
 from . import policy
 
 
@@ -216,33 +216,98 @@ def interaction_basics(http, name, data, contract):
     return 'eligible', account['id']
 
 
+def modern_profile_basics(http, name, data, contract):
+    """V4 adds public demographics without changing song/activity thresholds."""
+    url = 'https://musicbrainz.org/user/' + quote(name, safe='')
+    html, source = http.cached(url, text=True, max_bytes=1_000_000)
+    data['sources'].append(source)
+    try:
+        profile = parse_profile(html, url)
+    except ProfileAccessTemporarilyUnavailable:
+        http.invalidate_cached(url)
+        raise
+    data.update(profile, profile_url=url, profile_observed_at_utc=source['fetched_at_utc'], demographics_requested=True)
+    if profile.get('profile_unavailable_reason'):
+        data['reason'] = profile['profile_unavailable_reason']
+        return 'unavailable', None
+    if profile['age'] is None or not profile['gender'] or not profile['location_links']:
+        data['reason'] = 'public_demographic_field_missing'
+        return 'ineligible', None
+    area_id = valid_id(profile['location_links'][-1].rstrip('/').split('/')[-1])
+    if not area_id:
+        raise ValueError('Profile country link is not an area MBID')
+    area, source = http.cached(f'{MB}/area/{area_id}', {'fmt': 'json'})
+    if area.get('id') != area_id:
+        raise ValueError('Profile country area identity mismatch')
+    data['sources'].append(source)
+    data.update(country=(area.get('iso-3166-1-codes') or [None])[0], country_area_mbid=area['id'])
+    if not data['country']:
+        data['reason'] = 'country_unresolved'
+        return 'ineligible', None
+    status, numeric = interaction_basics(http, name, data, contract)
+    data.update(demographics_requested=True, gender=data['gender'].casefold())
+    return status, numeric
+
+
 def collect_feedback(state, http, name, numeric, data):
-    key = "feedback_cursor:" + name
+    contract = policy.current(state)
+    for score in contract.get('feedback_scores', [1]):
+        collect_feedback_score(state, http, name, numeric, data, score, modern=bool(contract.get('include_hates')))
+    loved = state.db.execute('SELECT COUNT(DISTINCT recording_mbid) FROM feedback WHERE name=? AND score=1', (name,)).fetchone()[0]
+    data['distinct_loved_recordings_with_mbid'] = loved
+    data['distinct_positive_feedback_entities'] = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=1', (name,)).fetchone()[0]
+    if contract.get('include_hates'):
+        data['negative_feedback_entities'] = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=-1', (name,)).fetchone()[0]
+        data['feedback_scores_requested'] = [1,-1]
+    data['feedback_pagination_semantics'] = 'Live API with per-page observation times; not an atomic snapshot'
+    return loved
+
+
+def collect_feedback_score(state, http, name, numeric, data, score, *, modern=False):
+    key = ('feedback_cursor:' if score == 1 else 'feedback_cursor:-1:') + name
     cursor = state.get(key, {"offset": 0, "total": None, "sources": []})
     offset, total, sources = cursor["offset"], cursor["total"], cursor["sources"]
     if type(offset) is not int or offset < 0 or not isinstance(sources, list):
         raise ValueError("Invalid feedback checkpoint")
-    loved = {r[0] for r in state.db.execute("SELECT recording_mbid FROM feedback WHERE name=? AND recording_mbid IS NOT NULL", (name,))}
     while total is None or offset < total:
-        page, source = http.cached(f"{LB}/feedback/user/{quote(name, safe='')}/get-feedback", {"score": 1, "count": 1000, "offset": offset, "metadata": "false"})
+        # Keep source names for stale negative MBIDs without an extra lookup.
+        page, source = http.cached(f"{LB}/feedback/user/{quote(name, safe='')}/get-feedback",
+            {"score": score, "count": 200 if modern and score == -1 else 1000,
+             "offset": offset, "metadata": "true" if modern and score == -1 else "false"})
         rows = page.get("feedback", [])
-        total = page.get("total_count")
-        if type(total) is not int or total < 0 or not isinstance(rows, list):
+        new_total = page.get("total_count")
+        if type(new_total) is not int or new_total < 0 or not isinstance(rows, list):
             raise ValueError("Feedback schema changed")
+        if modern and total is not None and new_total != total:
+            raise ValueError('Feedback total changed between pages; checkpoint retained for source review')
+        total = new_total
+        page_owner = page.get('user_name', name)
+        if modern and (offset + len(rows) > total or not isinstance(page_owner, str) or page_owner.casefold() != name.casefold()):
+            raise ValueError('Feedback pagination/owner mismatch')
         if not rows and offset < total:
             raise ValueError("Feedback pagination stopped before total_count")
         sources.append(source)
         with state.transaction(8 * MIB):
+            counter_key = 'feedback_loves_stored' if score == 1 else 'feedback_hates_stored'
+            if modern:
+                stored_before = state.get(counter_key)
+                if stored_before is None:
+                    stored_before = state.db.execute('SELECT COUNT(*) FROM feedback WHERE score=?', (score,)).fetchone()[0]
+                user_before = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=?', (name,score)).fetchone()[0]
             for item in rows:
                 owner = item.get("user_id")
                 if owner is not None and not ((isinstance(owner, str) and owner.casefold() == name.casefold()) or (type(owner) is int and owner == numeric)):
                     raise ValueError("Feedback owner did not match the requested account")
-                if item.get("score") != 1:
+                if modern and (type(item.get('score')) is not int or item['score'] != score):
+                    raise ValueError('Feedback score did not match requested love/hate filter')
+                if item.get("score") != score:
                     continue
                 mid, msid = valid_id(item.get("recording_mbid")), valid_id(item.get("recording_msid"))
-                if not mid and not msid:
+                if not mid and not msid and not modern:
                     continue
-                ident = "mbid:" + mid if mid else "msid:" + msid
+                ident = "mbid:" + mid if mid else "msid:" + msid if msid else 'unresolved:' + sha(json.dumps(item, sort_keys=True).encode())
+                if score == -1:
+                    ident = '-1:' + ident
                 created = timestamp(item["created"])
                 # Keep previous evidence and richer raw metadata when the core
                 # fields are unchanged. Replaying legacy rows does not rewrite them.
@@ -254,26 +319,23 @@ def collect_feedback(state, http, name, numeric, data):
                        OR feedback.recording_msid IS NOT excluded.recording_msid
                        OR feedback.recording_mbid IS NOT excluded.recording_mbid
                        OR feedback.score IS NOT excluded.score""",
-                    (name, ident, mid, msid, 1, created, json.dumps({**item, "source": source}, ensure_ascii=False)))
-                if mid:
-                    loved.add(mid)
+                    (name, ident, mid, msid, score, created, json.dumps({**item, "source": source}, ensure_ascii=False)))
             offset += len(rows)
             state.set(key, {"offset": offset, "total": total, "sources": sources})
+            if modern:
+                user_after = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=?', (name,score)).fetchone()[0]
+                state.set(counter_key, stored_before + user_after - user_before)
             state.bump_revision()
-        state.progress(force=True, feedback_user=name, feedback_items_read=offset, feedback_items_total=total)
+        state.progress(force=True, feedback_user=name, feedback_score=score, feedback_items_read=offset, feedback_items_total=total)
     data["sources"].extend(sources)
-    data["distinct_loved_recordings_with_mbid"] = len(loved)
-    data['distinct_positive_feedback_entities'] = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=1', (name,)).fetchone()[0]
-    data["feedback_pagination_semantics"] = "Live API with per-page observation times; not an atomic snapshot"
-    return len(loved)
 
 
 def prepare_profiles(state, http, max_users=None):
     if state.get("profiles_done"):
         return True
     contract = policy.current(state)
-    new_mode = contract['mode'] == 'interactions'
-    phase = 'candidates' if new_mode else 'profiles'
+    new_mode = policy.modern(contract)
+    phase = 'candidates' if contract['mode'] == 'interactions' else 'profiles'
     seed_minimum = 1 if new_mode else 2
     state.snapshot(phase, status="running")
     checked = 0
@@ -291,7 +353,8 @@ def prepare_profiles(state, http, max_users=None):
         data = {"user_id": name, "checked_at_utc": utcnow(), "sources": []}
         status, numeric = "ineligible", None
         try:
-            status, numeric = interaction_basics(http, name, data, contract) if new_mode else profile_basics(http, name, data)
+            status, numeric = (modern_profile_basics(http, name, data, contract) if contract.get('include_hates') and contract['mode'] == 'demographic' else
+                               interaction_basics(http, name, data, contract) if new_mode else profile_basics(http, name, data))
             if status == "eligible":
                 count = collect_feedback(state, http, name, numeric, data)
                 preliminary_loves = data['distinct_positive_feedback_entities'] if new_mode else count
@@ -307,6 +370,7 @@ def prepare_profiles(state, http, max_users=None):
         with state.transaction(8 * MIB):
             state.db.execute("UPDATE users SET status=?,numeric_id=?,data=? WHERE name=?", (status, numeric, json.dumps(data, ensure_ascii=False), name))
             state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:" + name,))
+            state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:-1:" + name,))
             state.bump_revision()
         http.prune_cache()
         state.snapshot(phase, current_user=name)

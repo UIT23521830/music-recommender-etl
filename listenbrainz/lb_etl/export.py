@@ -17,6 +17,7 @@ from . import policy
 
 TABLES = ("users", "users-all-candidates", "listens", "listens-all-mapped", "feedback", "recordings", "artists")
 PREFERENCE_TABLES = TABLES + ('preferences',)
+HATE_TABLES = PREFERENCE_TABLES + ('hates', 'listens-hated', 'hate-audit', 'hate-user-coverage')
 FLAG_DEFINITIONS = {
     'is_loved':'True only when positive feedback (score=1) by this user resolves to this recording.',
     'is_high_frequency':'True when this user has >500 cleaned mapped listens of this canonical recording (or the pinned threshold).',
@@ -55,6 +56,46 @@ available cho phép descriptor thiếu được ghi null/[]; complete yêu cầu
 Nguồn feedback và lịch sử có mốc quan sát khác nhau. Phạm vi user là các tài khoản xuất hiện
 trong feedback dump đã ghim, không phải mọi tài khoản ListenBrainz; không yêu cầu nhân khẩu học.
 Xem field_definitions, source_plan, mapping_evidence và checksum trong manifest.json.
+'''
+
+HATE_README = '''# Music recommendation data — love, nghe nhiều và hate
+
+User phải có khoảng từ lượt đầu đến lượt cuối >60 ngày, tính trên TOÀN BỘ lịch sử đã thu
+trước khi lọc bài hoặc mapping, và có ít nhất một bài đạt điều kiện dương bên dưới.
+Không yêu cầu tổng lượt của user >500 hoặc ít nhất hai love. Ngưỡng chính xác nằm trong policy.
+
+preferences.jsonl là các cặp user–bản thu dương: love (score=1) HOẶC chính user nghe >500 lần
+hợp lệ sau làm sạch và gộp redirect. Giữ mọi lượt hợp lệ, không cắt lịch sử ở 500 dòng.
+is_loved / is_high_frequency / selection_reason lần lượt phân biệt love_only,
+high_frequency_only và both. observed_feedback_score trên preference dương là 1 hoặc null;
+null không có nghĩa score=0, không có nghĩa hate hoặc xác nhận chưa đánh giá.
+
+Hate là phản hồi score=-1 thật của những user đạt điều kiện, không áp ngưỡng >500 cho bài hate:
+- feedback.jsonl gồm cả love và hate đã nối metadata; lọc theo score/feedback_label.
+- hates.jsonl: một dòng/user–canonical recording, is_hated=true, score=-1,
+  feedback_label=hate và selection_reason=explicit_hate. Gộp trùng ID lấy created mới nhất.
+- listens.jsonl: sự kiện nghe thật của bài dương; listens-hated.jsonl: sự kiện thật của bài hate.
+  Không có lượt trong snapshot vẫn giữ feedback với count=0, không tạo lượt giả.
+  Hai bảng có thể giao nhau khi cùng cặp có love và hate ở những mốc quan sát khác nhau.
+- hate-audit.jsonl: mọi hate nguồn của user đạt điều kiện, cả dòng chưa mapping được.
+- hate-user-coverage.jsonl: đủ user đạt điều kiện, kể cả observed_hate_rows=0;
+  0 nghĩa chưa quan sát hate trong nguồn đã hỏi, không phải thích hoặc negative sampling.
+- also_in_positive_preferences cảnh báo cặp hate cũng có trong tập dương. Không tự áp
+  một nhãn cho cả lịch sử. feedback_applies_at_listen_time=not_assumed.
+
+Nối recording_mbid với recordings.jsonl rồi artist_mbids với artists.jsonl. Chỉ nhận recording
+và nghệ sĩ có thật; lượt nghe còn phải khớp tên bản thu/nghệ sĩ nguồn. MSID chỉ được nối bằng
+bằng chứng duy nhất trong cùng user đã qua kiểm tra, không đoán fuzzy theo tên.
+Metadata available để null/[] khi nguồn thiếu genre/tag/ngày/MSID; không bịa dữ liệu.
+complete là tùy chọn nghiêm ngặt hơn. Release relation dùng phương pháp ghi trong manifest.
+User country/gender/age (nếu mode demographic) là hồ sơ công khai tự khai ở lúc quan sát;
+country/gender trong artists là của nghệ sĩ. Không dùng quốc gia để xác định ngôn ngữ nhạc.
+
+Phạm vi là user được phát hiện trong feedback dump đã ghim, không phải mọi tài khoản ListenBrainz.
+Dump lịch sử và các trang API feedback/hồ sơ có thời điểm riêng; không phải snapshot nguyên tử.
+Giới hạn dung lượng là điểm dừng an toàn, không bảo đảm toàn nguồn vừa trong SQLite quota.
+Manifest chứa policy, nguồn, trạng thái chất lượng, định nghĩa trường và SHA-256 từng file.
+https://listenbrainz.readthedocs.io/en/latest/users/api/recordings.html
 '''
 
 
@@ -99,8 +140,8 @@ class JsonLines:
 def check_manifest(path, expected_signature=None):
     path = Path(path).resolve()
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    tables = PREFERENCE_TABLES if manifest.get('version') == 3 else TABLES
-    if manifest.get("version") not in (2,3) or set(manifest.get("files", {})) != {name + ".jsonl" for name in tables}:
+    tables = HATE_TABLES if manifest.get('version') == 4 else PREFERENCE_TABLES if manifest.get('version') == 3 else TABLES
+    if manifest.get("version") not in (2,3,4) or set(manifest.get("files", {})) != {name + ".jsonl" for name in tables}:
         raise ValueError("Export manifest is incomplete or has an unsupported version")
     if expected_signature is not None and manifest.get("input_signature") != expected_signature:
         raise ValueError("Export input revision differs; use export --rebuild for changed input")
@@ -120,7 +161,7 @@ def check_manifest(path, expected_signature=None):
             raise ValueError(f"Export checksum/count mismatch: {name}")
     if manifest["files"]["users.jsonl"]["rows"] != manifest["users_qualified"]:
         raise ValueError("Qualified user count differs from users.jsonl")
-    if manifest.get('version') == 3:
+    if manifest.get('version') in (3,4):
         info = manifest.get('documentation') or {}
         if info.get('file') != 'README.md':
             raise ValueError('Preferences dataset is missing its portable field documentation')
@@ -185,7 +226,8 @@ def publish(state, force=False):
     if not state.get("scan_done") or not state.get("metadata_done") or not state.get("profiles_done"):
         raise ValueError("Full scan and metadata tasks must finish before publishing a final dataset")
     contract = policy.current(state)
-    new_mode = contract['mode'] == 'interactions'
+    new_mode = policy.modern(contract)
+    include_hates = bool(contract.get('include_hates'))
     available = new_mode and contract['metadata_policy'] == 'available'
     accepted = 'mapped' if available else 'complete'
     pair_scope = policy.per_user_recording(contract)
@@ -257,9 +299,9 @@ def publish(state, force=False):
                 return True
         return False
 
-    def complete_feedback(name):
+    def complete_feedback(name, score=1):
         selected = None
-        for row in state.db.execute("SELECT * FROM feedback WHERE name=? AND score=1 ORDER BY recording_mbid,created DESC", (name,)):
+        for row in state.db.execute("SELECT * FROM feedback WHERE name=? AND score=? ORDER BY recording_mbid,created DESC", (name,score)):
             mid = row["recording_mbid"]
             if mid == selected:
                 continue
@@ -272,13 +314,17 @@ def publish(state, force=False):
                     and (linked_record(rec) if available else complete_record(rec))):
                 selected = mid
                 item = {"user_id": name, "recording_mbid": mid, "recording_msid": row["recording_msid"],
-                        "score": 1, "created": row["created"], "source": evidence["source"]}
+                        "score": score, "created": row["created"], "source": evidence["source"]}
                 if new_mode:
                     item.update(mapping_validation='feedback_mbid_resolves_to_recording_and_artists',
                                 source_recording_mbid=evidence.get('recording_mbid'),
                                 mapping_resolution=evidence.get('mapping_resolution', 'feedback_recording_mbid'),
                                 missing_fields=['recording_msid'] if not row['recording_msid'] else [])
                 yield item
+
+    @lru_cache(maxsize=128)
+    def negative_feedback(name):
+        return {item['recording_mbid']: item for item in complete_feedback(name, -1)}
 
     profiles, qualified = [], set()
     if pair_scope:
@@ -355,7 +401,7 @@ def publish(state, force=False):
         if or_rule:
             activity = raw_span if contract['activity_metric']=='span' else len(raw_active_dates)
         listen_gate = bool(passing_pairs) if pair_scope else counts[accepted] > contract['min_listens_exclusive']
-        passed = bool((new_mode or demographics) and listen_gate
+        passed = bool((contract['mode'] != 'demographic' or demographics) and listen_gate
                       and activity > contract['min_activity_days_exclusive']
                       and love_count >= contract['min_distinct_loves_inclusive'])
         stats = {"listen_quality_counts": dict(counts), "complete_listens": counts["complete"],
@@ -367,7 +413,7 @@ def publish(state, force=False):
             stats = {'listen_quality_counts': dict(counts), 'retained_listens': counts[accepted],
                      'retained_history_span_days': span, 'retained_active_days_utc': len(active_dates),
                      'distinct_retained_loved_recordings': love_count, 'qualified': passed,
-                     'snapshot_history_scanned': True, 'demographics_required': False,
+                     'snapshot_history_scanned': True, 'demographics_required': contract['mode'] == 'demographic',
                      'activity_metric': contract['activity_metric'], 'policy': contract,
                      'span_definition': 'UTC first-to-last retained listen; active_days is a separate count'}
             if pair_scope:
@@ -396,6 +442,7 @@ def publish(state, force=False):
         state.set("export_attempt", {"token": token, "input_signature": signature})
     writers = {}
     totals = Counter()
+    hate_counts = Counter()
     @lru_cache(maxsize=1024)
     def preference(uid,mid):
         row = state.db.execute('SELECT data FROM user_preferences WHERE user_id=? AND recording_mbid=?',(uid,mid)).fetchone()
@@ -406,7 +453,7 @@ def publish(state, force=False):
         return row[0] if row else 0
     try:
         building.mkdir()
-        for name in PREFERENCE_TABLES if or_rule else TABLES:
+        for name in HATE_TABLES if include_hates else PREFERENCE_TABLES if or_rule else TABLES:
             writers[name] = JsonLines(building / (name + ".jsonl"), state.budget)
         for name, stats in profiles:
             profile = {**json.loads(state.db.execute("SELECT data FROM users WHERE name=?", (name,)).fetchone()[0]), **stats}
@@ -416,6 +463,7 @@ def publish(state, force=False):
         for row in state.db.execute("SELECT user_id,data FROM listens ORDER BY user_id,listened_at,event_key"):
             listen = json.loads(row["data"])
             status = quality(listen)
+            mapping_status = status
             pair_count = retained_pair_count(row['user_id'],listen.get('recording_mbid')) if pair_scope else None
             selected = preference(row['user_id'],listen.get('recording_mbid')) if or_rule else None
             if pair_scope and status == accepted and (selected is None if or_rule else not pair_count):
@@ -434,6 +482,16 @@ def publish(state, force=False):
                     if selected:
                         listen.update({k:selected[k] for k in ('is_loved','is_high_frequency','selection_reason','selection_rule','observed_feedback_score','feedback_status')})
                 writers["listens"].add(listen)
+            if include_hates and row['user_id'] in qualified and mapping_status == accepted:
+                negative = negative_feedback(listen['user_id']).get(listen.get('recording_mbid'))
+                if negative:
+                    hate_counts[(listen['user_id'], listen['recording_mbid'])] += 1
+                    writers['listens-hated'].add({**listen, 'is_hated': True, 'feedback_label': 'hate',
+                        'observed_feedback_score': -1, 'selection_reason': 'explicit_hate',
+                        'selection_rule': 'explicit-hate', 'feedback_status': 'hate_observed',
+                        'feedback_created': negative['created'], 'feedback_source': negative['source'],
+                        'feedback_applies_at_listen_time': 'not_assumed',
+                        'also_in_positive_preferences': selected is not None})
             if sum(totals.values()) % 2000 == 0:
                 state.progress(exported_listens=sum(totals.values()))
         for name, stats in profiles:
@@ -443,7 +501,35 @@ def publish(state, force=False):
                         uid=state.db.execute('SELECT numeric_id FROM users WHERE name=?',(name,)).fetchone()[0]
                         item.update({k:preference(uid,item['recording_mbid'])[k] for k in
                                      ('is_loved','is_high_frequency','selection_reason','selection_rule','user_recording_listen_count')})
+                    if include_hates:
+                        item['feedback_label'] = 'love'
                     writers["feedback"].add(item)
+                if include_hates:
+                    uid = state.db.execute('SELECT numeric_id FROM users WHERE name=?', (name,)).fetchone()[0]
+                    negatives = negative_feedback(name)
+                    for mid, negative in negatives.items():
+                        item = {**negative, 'is_hated': True, 'feedback_label': 'hate',
+                                'selection_reason': 'explicit_hate',
+                                'selection_rule': 'explicit-hate',
+                                'user_recording_listen_count': hate_counts[(name,mid)],
+                                'also_in_positive_preferences': preference(uid,mid) is not None,
+                                'feedback_applies_at_listen_time': 'not_assumed'}
+                        writers['hates'].add(item)
+                        writers['feedback'].add(item)
+                    audit_count = 0
+                    for raw in state.db.execute('SELECT * FROM feedback WHERE name=? AND score=-1 ORDER BY ident', (name,)):
+                        evidence = json.loads(raw['data'])
+                        mid = raw['recording_mbid']
+                        status = 'mapped' if mid in negatives else 'unresolved_or_metadata_validation_failed'
+                        writers['hate-audit'].add({**evidence, 'user_id': name,
+                            'source_recording_mbid': evidence.get('recording_mbid'), 'recording_mbid': mid,
+                            'is_hated': True, 'feedback_label': 'hate', 'mapping_status': status,
+                            'recording_lookup_status': get_record(mid).get('lookup_status') if mid else 'unresolved_id'})
+                        audit_count += 1
+                    profile = json.loads(state.db.execute('SELECT data FROM users WHERE name=?', (name,)).fetchone()[0])
+                    writers['hate-user-coverage'].add({'user_id':name, 'observed_hate_rows': audit_count,
+                        'mapped_hate_recordings':len(negatives), 'feedback_scores_requested': profile.get('feedback_scores_requested',[1,-1]),
+                        'observation_semantics':'Separately timestamped API pages; 0 means no explicit hate observed, not implicit love or negative sampling'})
         if or_rule:
             for row in state.db.execute('SELECT user_id,data FROM user_preferences ORDER BY user_id,recording_mbid'):
                 if row['user_id'] in qualified:
@@ -453,14 +539,14 @@ def publish(state, force=False):
                 writers[table].add(json.loads(row[0]))
         for writer in writers.values():
             writer.close()
-        manifest = {"created_at_utc": utcnow(), "version": 3 if or_rule else 2,
+        manifest = {"created_at_utc": utcnow(), "version": 4 if include_hates else 3 if or_rule else 2,
                     "input_signature": signature,
                     "scope": "Pinned public full listens snapshot; public profiles and feedback separately timestamped",
                     "source_plan": state.get("plan"), "feedback_source_sha256": state.get("feedback_source_sha256"),
                     "all_source_members_scanned": True, "users_qualified": len(qualified),
                     "listen_quality_counts": dict(totals),
                     "strict_user_rules": (contract if new_mode else "public age/gender/country, >500 complete listens, >60-day retained span, >=2 distinct complete loved recordings"),
-                    'collection_mode': contract['mode'], 'data_contract_version': 3 if or_rule else 2 if pair_scope else 1,
+                    'collection_mode': contract['mode'], 'data_contract_version': 4 if include_hates else 3 if or_rule else 2 if pair_scope else 1,
                     'listen_threshold_scope':contract.get('listen_threshold_scope','user'),
                     "all_mapped_semantics": "Source-mapped candidate listens of profile/love-eligible users, including rows flagged incomplete or conflicting; use listens.jsonl for the strict dataset",
                     "verification_limit": "Spark can contain canonical mapped names; matching metadata is not independent audio verification. Full archive SHA-256 is not claimed for selective range reads.",
@@ -474,7 +560,7 @@ def publish(state, force=False):
                                             'unmapped': 'Retained in SQLite, excluded from accepted events; no automatic fuzzy guesses',
                                             'release': contract['release_validation']}
         if or_rule:
-            readme=PREFERENCES_README.encode('utf-8')
+            readme=(HATE_README if include_hates else PREFERENCES_README).encode('utf-8')
             atomic_bytes(building/'README.md',readme,state.budget)
             manifest.update(scope='Pinned snapshot histories of feedback-dump-seeded accounts; not all ListenBrainz accounts',
                             selection_rule='love-or-frequent',activity_history='all-before-item-filter',
@@ -482,6 +568,18 @@ def publish(state, force=False):
                             documentation={'file':'README.md','bytes':len(readme),'sha256':hashlib.sha256(readme).hexdigest()},
                             preference_semantics='Every mapped loved OR high-frequency recording; zero-listen loves appear in preferences and feedback, never invented listens',
                             feedback_observation_limit='Only score=1 was requested; null does not mean score=0 or score=-1')
+        if include_hates:
+            manifest.update(demographics_required=contract['mode']=='demographic',
+                scope='Pinned snapshot histories of feedback-dump-seeded accounts; public demographics required' if contract['mode']=='demographic' else
+                      'Pinned snapshot histories of feedback-dump-seeded accounts; no demographic filtering',
+                feedback_observation_limit='Both score=1 and score=-1 requested with independent resumable cursors; not an atomic snapshot',
+                feedback_scores=[1,-1],
+                hate_semantics='Explicit negative feedback for qualified users; failed joins remain in hate-audit; hate is separate from positive OR preferences',
+                field_definitions={**FLAG_DEFINITIONS,
+                    'is_hated':'True only on a source score=-1 feedback or its separately observed history events.',
+                    'feedback_label':'love for score=1; hate for score=-1. No implicit negative sampling.',
+                    'also_in_positive_preferences':'This hate pair also satisfies the positive OR rule in separately timestamped observations.',
+                    'feedback_applies_at_listen_time':'not_assumed: later feedback is not a label for the feeling at an earlier listen.'})
         atomic_json(building / "manifest.json", manifest, state.budget)
         check_manifest(building / "manifest.json", signature)
         os.replace(building, final)

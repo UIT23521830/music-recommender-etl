@@ -118,13 +118,16 @@ class State:
             "artists_total": self.db.execute("SELECT COUNT(*) FROM artists").fetchone()[0],
             "artists_checked": self.db.execute("SELECT COUNT(*) FROM artists WHERE status!='pending'").fetchone()[0],
         }
-        from .policy import current
+        from .policy import current, modern
         contract = current(self)
         values.update(collection_mode=contract['mode'], metadata_policy=contract['metadata_policy'],
                       release_validation=contract['release_validation'],
                       listen_threshold_scope=contract.get('listen_threshold_scope','user'))
         values['selection_rule'] = contract.get('selection_rule','listen-threshold')
-        if contract['mode'] == 'interactions':
+        if contract.get('include_hates'):
+            values.update(feedback_loves_stored=self.get('feedback_loves_stored', 0),
+                          feedback_hates_stored=self.get('feedback_hates_stored', 0))
+        if modern(contract):
             values.update(recordings_total=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status!='deferred_history'").fetchone()[0],
                           recordings_checked=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status IN ('done','redirect')").fetchone()[0],
                           recordings_deferred=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status='deferred_history'").fetchone()[0],
