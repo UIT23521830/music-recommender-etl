@@ -1,6 +1,7 @@
 param(
     [string]$StateDir,
     [ValidateSet('demographic','interactions')][string]$Mode,
+    [ValidateSet('user','user-recording')][string]$ListenScope,
     [int]$IntervalSeconds = 180
 )
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,7 @@ if ([string]::IsNullOrWhiteSpace($scriptDirectory)) {
     $scriptDirectory = [System.IO.Path]::GetDirectoryName($scriptFile)
 }
 if ([string]::IsNullOrWhiteSpace($StateDir)) {
-    $stateFolder = if ($Mode -eq 'interactions') { 'state-interactions' } else { 'state' }
+    $stateFolder = if ($Mode -eq 'interactions' -and $ListenScope -ne 'user') { 'state-interactions-pairs' } elseif ($Mode -eq 'interactions') { 'state-interactions' } else { 'state' }
     $StateDir = Join-Path $scriptDirectory $stateFolder
 }
 if ($IntervalSeconds -lt 1) { throw 'IntervalSeconds must be positive.' }

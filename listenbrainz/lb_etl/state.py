@@ -32,6 +32,8 @@ CREATE INDEX IF NOT EXISTS feedback_user_recording_time ON feedback(name,recordi
 CREATE TABLE IF NOT EXISTS candidate_metrics(user_id INTEGER PRIMARY KEY,
  mapped_listens INTEGER NOT NULL, first_at INTEGER, last_at INTEGER,
  active_days INTEGER NOT NULL, passes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS retained_pairs(user_id INTEGER NOT NULL, recording_mbid TEXT NOT NULL,
+ listen_count INTEGER NOT NULL, PRIMARY KEY(user_id,recording_mbid));
 """
 
 
@@ -117,7 +119,8 @@ class State:
         from .policy import current
         contract = current(self)
         values.update(collection_mode=contract['mode'], metadata_policy=contract['metadata_policy'],
-                      release_validation=contract['release_validation'])
+                      release_validation=contract['release_validation'],
+                      listen_threshold_scope=contract.get('listen_threshold_scope','user'))
         if contract['mode'] == 'interactions':
             values.update(recordings_total=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status!='deferred_history'").fetchone()[0],
                           recordings_checked=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status IN ('done','redirect')").fetchone()[0],

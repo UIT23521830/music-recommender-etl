@@ -2,6 +2,8 @@
 
 ## Hai chế độ thu thập
 
+**Bản 2.2.0:** mặc định mới đếm **>500 lượt cho từng cặp user–recording**, giữ hết lượt của cặp đạt. Tổng 300+300 trên hai bài không đạt; không cộng lượt giữa các user. [Quy tắc và ví dụ](docs/PAIR_THRESHOLD.md). State mới `state-interactions-pairs`; checkpoint cũ giữ quy tắc cũ khi resume rõ đường dẫn.
+
 **Mới:** `interactions` thu lịch sử/love và metadata bài–nghệ sĩ, không đọc/lọc tuổi, giới tính, quốc gia người nghe. `demographic` giữ nguyên quy tắc và checkpoint cũ. Hai chế độ dùng state riêng, từ chối trộn policy hoặc đổi ngưỡng trên cursor cũ.
 
 - [Thiết kế, lệnh chạy và notebook Colab/Kaggle](docs/INTERACTIONS.md)

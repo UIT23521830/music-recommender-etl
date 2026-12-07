@@ -162,11 +162,12 @@ class PublicationReviewTests(Isolated):
 
 class LocalHttpIntegrationTests(Isolated):
     MODE = None
+    SCOPE = 'user'
 
     def test_complete_pipeline_over_http_resume_retry_and_no_repeat(self):
         self.state.close()
         self.state = None
-        listens, _ = tar_fixture([event(1_500_000_000 + i * 86400, SONG1 if i % 2 == 0 else SONG2) for i in range(501)])
+        listens, _ = tar_fixture([event(1_500_000_000 + i * 86400, SONG1 if self.SCOPE == 'user-recording' or i % 2 == 0 else SONG2) for i in range(501)])
         json_lines = b'\n'.join(json.dumps({"user_name": "fixture-user", "feedback": 1}).encode() for _ in range(2)) + b'\n'
         output = BytesIO()
         with tarfile.open(fileobj=output, mode="w") as archive:
@@ -243,7 +244,8 @@ class LocalHttpIntegrationTests(Isolated):
 
         args = ["run", "--state", str(self.root), "--listens-url", base + "/listens.tar", "--feedback-url", base + "/feedback.tar.zst"]
         if self.MODE:
-            args += ['--mode', self.MODE]
+            # Regression for the previous per-user policy remains explicit.
+            args += ['--mode', self.MODE, '--listen-scope', self.SCOPE]
         try:
             with mock.patch.object(requests.adapters.HTTPAdapter, "send", new=local_send), mock.patch("lb_etl.io.pause"):
                 self.assertEqual(pipeline.main(args + ["--max-batches", "1"]), 0)
@@ -270,3 +272,8 @@ class LocalHttpIntegrationTests(Isolated):
 
 class InteractionHttpIntegrationTests(LocalHttpIntegrationTests):
     MODE = 'interactions'
+
+
+class PairHttpIntegrationTests(LocalHttpIntegrationTests):
+    MODE = 'interactions'
+    SCOPE = 'user-recording'

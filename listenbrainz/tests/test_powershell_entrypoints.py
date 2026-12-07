@@ -38,7 +38,7 @@ class PowerShellEntrypointTests(TestCase):
             new_run = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / "run.ps1"), '-Mode', 'interactions'], cwd=caller, capture_output=True, timeout=20, creationflags=flags)
             self.assertEqual(new_run.returncode, 0, new_run.stderr.decode(errors='replace'))
             new_argv = json.loads((scripts/'pipeline.argv.json').read_text(encoding='utf-8'))
-            self.assertEqual(Path(new_argv[2]).resolve(), (scripts/'state-interactions').resolve())
+            self.assertEqual(Path(new_argv[2]).resolve(), (scripts/'state-interactions-pairs').resolve())
             self.assertEqual(new_argv[-2:], ['--mode', 'interactions'])
             state = scripts / "state"
             state.mkdir()

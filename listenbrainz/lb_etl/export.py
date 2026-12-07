@@ -139,6 +139,7 @@ def publish(state, force=False):
     new_mode = contract['mode'] == 'interactions'
     available = new_mode and contract['metadata_policy'] == 'available'
     accepted = 'mapped' if available else 'complete'
+    pair_scope = policy.per_user_recording(contract)
     signature = state.input_signature()
     recovered = recover_attempt(state, signature)
     if recovered is not None:
@@ -230,10 +231,14 @@ def publish(state, force=False):
                 yield item
 
     profiles, qualified = [], set()
+    if pair_scope:
+        with state.transaction(8*MIB):
+            state.db.execute('DELETE FROM retained_pairs')
     for user in state.db.execute("SELECT * FROM users WHERE status='eligible' ORDER BY numeric_id"):
         profile = json.loads(user["data"])
         counts, raw_first, raw_last, first, last = Counter(), None, None, None, None
         active_dates = set()
+        pair_counts = Counter()
         for row in state.db.execute("SELECT data FROM listens WHERE user_id=? ORDER BY listened_at", (user["numeric_id"],)):
             listen = json.loads(row[0])
             status = quality(listen)
@@ -242,14 +247,36 @@ def publish(state, force=False):
             raw_first = at if raw_first is None else min(raw_first, at)
             raw_last = at if raw_last is None else max(raw_last, at)
             if status == accepted:
+                pair_counts[listen['recording_mbid']] += 1
                 first = at if first is None else min(first, at)
                 last = at if last is None else max(last, at)
                 active_dates.add(at // 86400)
+        mapped_before_pair_filter = counts[accepted]
+        passing_pairs = {mid:n for mid,n in pair_counts.items() if n > contract['min_listens_exclusive']}
+        if pair_scope:
+            # Count after mapping/quality and canonical redirect, then retain all
+            # events of passing pairs. No top-500 truncation is ever applied.
+            with state.transaction(8*MIB):
+                state.db.executemany('INSERT INTO retained_pairs VALUES (?,?,?)',
+                    [(user['numeric_id'],mid,n) for mid,n in passing_pairs.items()])
+            retained = sum(passing_pairs.values())
+            counts['below_user_recording_threshold'] = counts[accepted]-retained
+            counts[accepted] = retained
+            first, last, active_dates = None, None, set()
+            for row in state.db.execute('SELECT data FROM listens WHERE user_id=? ORDER BY listened_at',(user['numeric_id'],)):
+                listen = json.loads(row[0])
+                if listen.get('recording_mbid') not in passing_pairs or quality(listen) != accepted:
+                    continue
+                at = listen['listened_at']
+                first = at if first is None else min(first,at)
+                last = at if last is None else max(last,at)
+                active_dates.add(at//86400)
         love_count = sum(1 for _ in complete_feedback(user["name"]))
         span = (last - first) / 86400 if first is not None else 0
         demographics = profile.get("age") is not None and bool(profile.get("gender")) and bool(profile.get("country")) and profile.get("listenbrainz_numeric_id") == user["numeric_id"]
         activity = span if contract['activity_metric'] == 'span' else len(active_dates)
-        passed = bool((new_mode or demographics) and counts[accepted] > contract['min_listens_exclusive']
+        listen_gate = bool(passing_pairs) if pair_scope else counts[accepted] > contract['min_listens_exclusive']
+        passed = bool((new_mode or demographics) and listen_gate
                       and activity > contract['min_activity_days_exclusive']
                       and love_count >= contract['min_distinct_loves_inclusive'])
         stats = {"listen_quality_counts": dict(counts), "complete_listens": counts["complete"],
@@ -264,6 +291,10 @@ def publish(state, force=False):
                      'snapshot_history_scanned': True, 'demographics_required': False,
                      'activity_metric': contract['activity_metric'], 'policy': contract,
                      'span_definition': 'UTC first-to-last retained listen; active_days is a separate count'}
+            if pair_scope:
+                stats.update(listen_threshold_scope='user-recording',
+                             mapped_listens_before_pair_filter=mapped_before_pair_filter,
+                             retained_user_recording_pairs=len(passing_pairs))
         profiles.append((user["name"], stats))
         if passed:
             qualified.add(user["numeric_id"])
@@ -277,6 +308,10 @@ def publish(state, force=False):
         state.set("export_attempt", {"token": token, "input_signature": signature})
     writers = {}
     totals = Counter()
+    @lru_cache(maxsize=1024)
+    def retained_pair_count(uid,mid):
+        row = state.db.execute('SELECT listen_count FROM retained_pairs WHERE user_id=? AND recording_mbid=?',(uid,mid)).fetchone()
+        return row[0] if row else 0
     try:
         building.mkdir()
         for name in TABLES:
@@ -289,6 +324,9 @@ def publish(state, force=False):
         for row in state.db.execute("SELECT user_id,data FROM listens ORDER BY user_id,listened_at,event_key"):
             listen = json.loads(row["data"])
             status = quality(listen)
+            pair_count = retained_pair_count(row['user_id'],listen.get('recording_mbid')) if pair_scope else None
+            if pair_scope and status == accepted and not pair_count:
+                status = 'below_user_recording_threshold'
             totals[status] += 1
             if listen.get("recording_mbid"):
                 writers["listens-all-mapped"].add({**listen, "quality_status": status})
@@ -297,6 +335,8 @@ def publish(state, force=False):
                     listen = {**listen, 'quality_status': status,
                               'mapping_validation': 'recording_title_and_artist_agreement',
                               'missing_fields': [k for k in ('recording_msid', 'release_name') if not listen.get(k)]}
+                    if pair_scope:
+                        listen.update(user_recording_listen_count=pair_count,listen_threshold_scope='user-recording')
                 writers["listens"].add(listen)
             if sum(totals.values()) % 2000 == 0:
                 state.progress(exported_listens=sum(totals.values()))
@@ -316,7 +356,8 @@ def publish(state, force=False):
                     "all_source_members_scanned": True, "users_qualified": len(qualified),
                     "listen_quality_counts": dict(totals),
                     "strict_user_rules": (contract if new_mode else "public age/gender/country, >500 complete listens, >60-day retained span, >=2 distinct complete loved recordings"),
-                    'collection_mode': contract['mode'], 'data_contract_version': 1,
+                    'collection_mode': contract['mode'], 'data_contract_version': 2 if pair_scope else 1,
+                    'listen_threshold_scope':contract.get('listen_threshold_scope','user'),
                     "all_mapped_semantics": "Source-mapped candidate listens of profile/love-eligible users, including rows flagged incomplete or conflicting; use listens.jsonl for the strict dataset",
                     "verification_limit": "Spark can contain canonical mapped names; matching metadata is not independent audio verification. Full archive SHA-256 is not claimed for selective range reads.",
                     "files": {w.path.name: {"rows": w.rows, "sha256": w.digest.hexdigest(), "bytes": w.path.stat().st_size} for w in writers.values()}}

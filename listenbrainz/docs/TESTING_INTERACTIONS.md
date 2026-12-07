@@ -1,10 +1,13 @@
-# Kiểm thử bản 2.1.0 — 07/12/2026
+# Kiểm thử bản 2.2.0 — 07/12/2026
 
 ## Kiểm thử tự động
 
-**126 kiểm thử pass trên Windows, Python 3.13.2**, chạy từ đúng cây mã chuẩn bị xuất bản, tổng thời gian lần cuối 100,024 giây. Gồm 103 kiểm thử cũ, 22 kiểm thử policy/field/mapping/resume mới và một phép thử HTTP đầu-cuối cho interactions. `python -X utf8 -B run_tests.py` tạo báo cáo riêng tại `test-results/unit-tests.json`; báo cáo chứa dữ liệu máy cục bộ không được commit. GitHub Actions kiểm tra Linux/Windows và cài package trên mỗi push có thay đổi pipeline.
+**136 kiểm thử pass trên Windows, Python 3.13.2**, chạy từ đúng cây mã chuẩn bị xuất bản, tổng thời gian lần cuối 142,916 giây. Gồm 103 kiểm thử cũ, 22 kiểm thử policy/field/mapping/resume, 9 kiểm thử ngưỡng từng cặp và hai phép thử HTTP đầu-cuối bổ sung cho interactions/từng cặp. `python -X utf8 -B run_tests.py` tạo báo cáo riêng tại `test-results/unit-tests.json`; báo cáo chứa dữ liệu máy cục bộ không được commit. GitHub Actions kiểm tra Linux/Windows và cài package trên mỗi push có thay đổi pipeline.
 
 Đã kiểm tra:
+
+- Ngưỡng mặc định mới theo từng user–canonical recording: 500 loại, 501 nhận, 700 giữ đủ; 300+300 không đạt; không cộng lượt giữa user; chỉ giữ bài đạt của từng user. Một mapping lỗi kéo 501 xuống 500 thì loại cặp. Hai ID redirect 250+251 được đếm thành 501 sau canonicalization; export lại không tăng số lượt.
+- Policy v1 vẫn giữ ngưỡng tổng user, không chuyển ngầm sang v2; state/notebook mới tách riêng và có `listen_threshold_scope` trong log/manifest.
 
 - Checkpoint cũ không có policy vẫn giữ quy tắc demographic; đổi mode/ngưỡng/completeness/activity metric trên checkpoint bị từ chối, cursor không bị reset.
 - Candidate interactions không gọi HTML hồ sơ/area MusicBrainz; thiếu MSID feedback không tự loại user ở chế độ available.

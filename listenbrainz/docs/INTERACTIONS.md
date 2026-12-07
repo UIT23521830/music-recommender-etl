@@ -5,15 +5,15 @@
 | | `demographic` — giữ cách cũ | `interactions` — yêu cầu mới |
 | --- | --- | --- |
 | Tuổi, giới tính, quốc gia người nghe | Bắt buộc công khai | Không yêu cầu, không gọi trang hồ sơ MusicBrainz |
-| Quy tắc mặc định | Giữ nguyên complete-case cũ | >500 lượt nghe giữ lại; khoảng đầu–cuối >60 ngày; >=2 bản thu love riêng biệt |
+| Quy tắc mặc định | Giữ nguyên complete-case cũ | Mỗi cặp user–recording có >500 lượt nghe giữ lại; user có khoảng đầu–cuối >60 ngày và >=2 bản thu love riêng biệt |
 | Metadata để nhận lượt nghe | Đủ mọi trường theo bộ kiểm tra cũ | Mặc định nhận mapping hợp lệ; trường bổ sung thiếu thì giữ null/[] |
 | Release | Tra tracklist trực tiếp | Dùng quan hệ releases của recording lookup; tùy chọn tra tracklist |
 | Wikidata nghệ sĩ | Có theo plan cũ | Mặc định không gọi; có thể bật lúc init bằng `--wikidata` |
-| State local mặc định | `state` | `state-interactions` khi chỉ rõ `--mode interactions` |
+| State local mặc định | `state` | `state-interactions-pairs` khi chỉ rõ `--mode interactions` |
 
 Lệnh/notebook cũ không đổi. Checkpoint không có khóa `policy` được hiểu là `demographic`; không cần di chuyển hay đặt lại cursor. Khi resume, cấu hình ghim trong plan được dùng nếu không truyền cờ. Truyền chế độ/ngưỡng/chính sách khác với checkpoint sẽ bị từ chối; không tự reset, ghi đè hay nới tập người dùng trên cursor cũ.
 
-**Bản mới bắt đầu bằng state riêng.** Lịch sử của người từng bị bộ lọc nhân khẩu học loại không nằm trong checkpoint cũ. Vì vậy cần quét lại nguồn với tập ứng viên mới. Không cộng tiến độ hoặc số user hai chế độ với nhau. Bản này chưa có lệnh chuyển đổi dữ liệu/cursor giữa hai chính sách.
+**Bản mới bắt đầu bằng state riêng.** Policy v2 mặc định `listen_threshold_scope=user-recording`. Checkpoint interactions v1 vẫn giữ ngưỡng tổng lượt của user khi chạy CLI với `--state` cũ; không được tự đổi thành điều kiện theo cặp. Notebook v2 dùng đường dẫn mới và từ chối checkpoint v1.  Lịch sử của người từng bị bộ lọc nhân khẩu học loại không nằm trong checkpoint cũ. Vì vậy cần quét lại nguồn với tập ứng viên mới. Không cộng tiến độ hoặc số user hai chế độ với nhau. Bản này chưa có lệnh chuyển đổi dữ liệu/cursor giữa hai chính sách.
 
 ## Chạy ngay
 
@@ -23,11 +23,11 @@ Lệnh/notebook cũ không đổi. Checkpoint không có khóa `policy` được
 2. Chờ Kaggle lưu version/Output thành công. Nếu chưa complete, dùng **bản resume** `notebooks/listenbrainz_interactions_kaggle.ipynb`, Add Input là Output interactions mới nhất (hoặc Dataset chứa cặp checkpoint JSON + SQLite gzip), rồi Save & Run All.
 3. Bản resume thiếu Input hợp lệ sẽ dừng, không tự làm lại từ đầu. Bản start chỉ dùng cho lần đầu. Nếu Input chứa checkpoint sai chế độ, bản start cũng từ chối, không bỏ qua để chạy mới.
 
-State ở `/tmp/listenbrainz-interactions-state`; Output ở `/kaggle/working/listenbrainz-interactions`. Phiên chủ động dừng sau 10 giờ, đóng collector, cố lưu bản cuối và đóng gói Output. Backup khoảng 180 giây; log khoảng 600 giây. Checkpoint trong working **chưa bền vững** cho đến khi Kaggle lưu version thành công; VM chết đột ngột có thể làm mất công việc của phiên chưa lưu. Không cam kết Kaggle tự đồng bộ checkpoint ra ngoài trong lúc chạy.
+State ở `/tmp/listenbrainz-pair-state`; Output ở `/kaggle/working/listenbrainz-pairs`. Phiên chủ động dừng sau 10 giờ, đóng collector, cố lưu bản cuối và đóng gói Output. Backup khoảng 180 giây; log khoảng 600 giây. Checkpoint trong working **chưa bền vững** cho đến khi Kaggle lưu version thành công; VM chết đột ngột có thể làm mất công việc của phiên chưa lưu. Không cam kết Kaggle tự đồng bộ checkpoint ra ngoài trong lúc chạy.
 
 ### Colab
 
-Mở `notebooks/listenbrainz_interactions_colab.ipynb`, chọn CPU → Run all → mount Drive. Lần đầu tự ghim nguồn; lần sau tự phục hồi checkpoint trong `MyDrive/listenbrainz-interactions/checkpoints`. Bộ demographic cũ vẫn ở thư mục riêng. Kết quả hoàn tất vào `MyDrive/listenbrainz-interactions/results`. Colab không có giới hạn giờ do script đặt mặc định; giới hạn và ngắt VM của nền tảng vẫn áp dụng.
+Mở `notebooks/listenbrainz_interactions_colab.ipynb`, chọn CPU → Run all → mount Drive. Lần đầu tự ghim nguồn; lần sau tự phục hồi checkpoint trong `MyDrive/listenbrainz-pairs/checkpoints`. Bộ demographic cũ vẫn ở thư mục riêng. Kết quả hoàn tất vào `MyDrive/listenbrainz-pairs/results`. Colab không có giới hạn giờ do script đặt mặc định; giới hạn và ngắt VM của nền tảng vẫn áp dụng.
 
 ### Local PowerShell
 
@@ -37,15 +37,15 @@ Từ thư mục chứa `pipeline.py`:
 # Bộ cũ: tiếp tục đúng state cũ, không thay chính sách
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -ResumeOnNetwork
 
-# Bộ mới: state-interactions riêng, chạy toàn snapshot tới khi xong/lỗi/ngưỡng tài nguyên
+# Bộ mới: state-interactions-pairs riêng, chạy toàn snapshot tới khi xong/lỗi/ngưỡng tài nguyên
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Mode interactions -ResumeOnNetwork
 
 # Terminal thứ hai: xem bộ mới mỗi 10 phút
 powershell -NoProfile -ExecutionPolicy Bypass -File .\watch.ps1 -Mode interactions -IntervalSeconds 600
 
 # Xem một lần hoặc kiểm tra sản phẩm cuối
-python -X utf8 -B pipeline.py status --state state-interactions
-python -X utf8 -B pipeline.py check --state state-interactions
+python -X utf8 -B pipeline.py status --state state-interactions-pairs
+python -X utf8 -B pipeline.py check --state state-interactions-pairs
 ```
 
 Nếu chạy từ repository GitHub, mã này nằm trong thư mục `listenbrainz/`. Không cần chạy collector mới trên local nếu đã chọn Colab/Kaggle. Không khởi chạy full scan trong lúc kiểm thử hoặc khi push GitHub.
@@ -68,12 +68,12 @@ flowchart TD
 ```
 
 1. **Phạm vi ứng viên:** mọi tài khoản có feedback dương trong feedback dump đã ghim; không phải tất cả tài khoản ListenBrainz. API live cập nhật love tại thời điểm gọi, nên không phải một snapshot đồng thời với listens dump. Không lọc ngôn ngữ, country hay nghệ sĩ.
-2. **Sàng sơ bộ:** API listen-count >500 mặc định; lấy numeric ID từ endpoint dữ liệu tài khoản công khai, kiểm tra tên đúng tài khoản. Thu mọi trang love (`score=1`, tối đa 1.000 hàng/trang, `metadata=false`) với offset commit. Cần ít nhất hai thực thể feedback có MBID hoặc MSID ở bước sơ bộ; hai MSID có thể trỏ cùng một recording, nên chỉ chốt số love sau canonicalization. Love không có cả hai mã chưa dùng để nối.
+2. **Sàng sơ bộ:** API tổng listen-count >500 chỉ là điều kiện cần sơ bộ: nếu tổng user <=500 thì không thể có một bài >500. Đây không phải ngưỡng lọc cuối; lấy numeric ID từ endpoint dữ liệu tài khoản công khai, kiểm tra tên đúng tài khoản. Thu mọi trang love (`score=1`, tối đa 1.000 hàng/trang, `metadata=false`) với offset commit. Cần ít nhất hai thực thể feedback có MBID hoặc MSID ở bước sơ bộ; hai MSID có thể trỏ cùng một recording, nên chỉ chốt số love sau canonicalization. Love không có cả hai mã chưa dùng để nối.
 3. **Lịch sử:** giữ các sự kiện của ứng viên trong phạm vi full snapshot; có cả hàng thiếu MBID trong SQLite. Event key cũ không đổi: user + timestamp + MSID, hoặc tên nguồn dự phòng khi MSID thiếu. Dữ liệu và cursor commit cùng transaction; đọc lại sau lỗi không nhân đôi. Không tải cả TAR xuống ổ.
 4. **Nối bổ sung không gọi mạng:** với hàng thiếu MBID, chỉ điền khi MSID của cùng user xuất hiện với đúng một MBID khác trong lịch sử đã lưu. Nếu MSID trỏ nhiều MBID thì giữ chưa giải quyết. Nguồn ban đầu và phương pháp suy ra vẫn được lưu. Hàng sau nối vẫn phải qua kiểm tra tên/nghệ sĩ. Không suy đoán chỉ bằng tên gần giống, không nối người dùng khác với nhau.
-5. **Tiết kiệm metadata:** trước khi gọi MusicBrainz, đếm các lượt có MBID và hoạt động của từng user. User chắc chắn không đủ >500 hoặc >60 ngày không cần tra metadata mới. Các recording chỉ thuộc nhóm này mang trạng thái `deferred_history`; dữ liệu nghe/feedback không bị xóa. Đây là điều kiện cần, không thay bước lọc cuối.
+5. **Tiết kiệm metadata:** trước khi gọi MusicBrainz, đếm các lượt có MBID và hoạt động của từng user. User chắc chắn không đủ tổng >500 hoặc >60 ngày không cần tra metadata mới. Không loại riêng MBID chỉ vì trước canonicalization nó có <=500 lượt: nhiều MBID redirect có thể cộng lại thành một recording đạt ngưỡng. Các recording chỉ thuộc nhóm này mang trạng thái `deferred_history`; dữ liệu nghe/feedback không bị xóa. Đây là điều kiện cần, không thay bước lọc cuối.
 6. **Mapping và metadata:** recording MBID phải tra được; title và danh sách artist ID (hoặc artist credit khi thiếu ID nguồn) phải khớp qua chuẩn hóa Unicode/case/dấu câu. Không xóa nhãn remix/live để ép khớp. Mỗi nghệ sĩ được credit phải tra được tên và ID. Redirect recording cập nhật khóa chuẩn hóa, giữ ID nguồn. Với love, API cung cấp MBID là đối tượng user đánh dấu; chỉ xác nhận mã tồn tại/nối được, không khẳng định đã xác minh độc lập bản thu người đó định đánh dấu.
-7. **Lọc cuối:** tính lại trên sự kiện được giữ. `retained_listens > 500`, hoạt động `>60`, và số recording love canonical khác nhau `>=2`. `score >1` không phải điều kiện: score dương là **1**, đếm số bài. `span` mặc định là khoảng UTC đầu–cuối của lượt đã mapping; `active-days` là số ngày UTC khác nhau và có cờ riêng.
+7. **Lọc cuối:** tính lại trên sự kiện được giữ. Với mỗi cặp `(user_id, canonical recording_mbid)`, đếm các sự kiện đã qua kiểm tra và yêu cầu `count >500`. Giữ tất cả các lượt của cặp đạt ngưỡng, không cắt còn 500. User cần có ít nhất một cặp đạt, hoạt động `>60`, và số recording love canonical khác nhau `>=2`. Ví dụ A nghe X 700 lần thì giữ 700; B nghe X 100 lần thì không giữ 100 lượt đó của B. Tổng 600 lượt chia cho hai bài 300+300 không đạt. Ngưỡng này không phải độ phổ biến toàn cộng đồng. Love vẫn được đếm riêng trên các recording đã mapping, không tự thêm yêu cầu bài love phải có >500 lượt. `score >1` không phải điều kiện: score dương là **1**, đếm số bài. `span` mặc định là khoảng UTC đầu–cuối của lượt đã mapping; `active-days` là số ngày UTC khác nhau và có cờ riêng.
 8. **Xuất:** bảy JSONL cùng manifest. Generation được kiểm tra checksum/số hàng rồi mới cập nhật `LATEST.json`. Catalog có thể rộng hơn tập train, cần nối với `listens.jsonl` và xem trạng thái. Chi tiết trường và độ thiếu ở [DATA_CONTRACT.md](DATA_CONTRACT.md).
 
 ## Tùy chọn đầy đủ và thay ngưỡng
@@ -88,11 +88,11 @@ python -X utf8 -B pipeline.py run --state state-interactions-complete
 # Đếm >60 ngày nghe khác nhau thay vì khoảng đầu–cuối
 python -X utf8 -B pipeline.py init --state state-active-days --mode interactions --activity-metric active-days
 
-# Ví dụ ngưỡng khác; mặc định vẫn là 500 / 60 / 2
+# Ví dụ ngưỡng mỗi cặp khác; mặc định vẫn là >500 / >60 / >=2
 python -X utf8 -B pipeline.py init --state state-other-rules --mode interactions --min-listens 100 --min-span-days 30 --min-loves 2
 ```
 
-Trong notebook có các biến tương ứng ở cell đầu. `available` vẫn thu tất cả field, nhưng chấp nhận thiếu descriptor; `complete` chỉ giữ lượt có đủ field lịch sử và recording, gồm genre/tag, MSID, ngày đủ YYYY-MM-DD cùng artist core theo quy tắc cũ. Đây là lựa chọn về dữ liệu giữ lại, không phải việc bỏ cột khỏi schema.
+Trong notebook có `LISTEN_SCOPE = 'user-recording'` cùng các biến tương ứng ở cell đầu. `MIN_LISTENS` là ngưỡng mỗi cặp user–recording. Scope `user` chỉ dành cho việc tái lập cách lọc tổng user trước đây. `available` vẫn thu tất cả field, nhưng chấp nhận thiếu descriptor; `complete` chỉ giữ lượt có đủ field lịch sử và recording, gồm genre/tag, MSID, ngày đủ YYYY-MM-DD cùng artist core theo quy tắc cũ. Đây là lựa chọn về dữ liệu giữ lại, không phải việc bỏ cột khỏi schema.
 
 ## Tốc độ, dung lượng và phần không thể hứa
 

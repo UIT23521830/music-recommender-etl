@@ -197,6 +197,8 @@ def interaction_basics(http, name, data, contract):
     if type(total) is not int or total < 0:
         raise ValueError('Invalid API listen count schema')
     data['api_listen_count'] = total
+    if policy.per_user_recording(contract):
+        data['api_count_gate_semantics'] = 'Necessary total-count prefilter only; final threshold is per user and canonical recording after cleaning'
     if total <= contract['min_listens_exclusive']:
         data['reason'] = 'api_listen_count_below_policy'
         return 'ineligible', None

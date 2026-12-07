@@ -6,7 +6,9 @@ Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị �
 
 ## Hai chế độ và bản chạy mới
 
-- **`interactions`:** không đọc/lọc tuổi, giới tính, quốc gia người nghe. Mặc định giữ >500 lượt nghe đã mapping, khoảng đầu–cuối >60 ngày, ít nhất 2 recording love khác nhau; thu mọi field và giữ trạng thái thiếu metadata. Có tùy chọn `complete` nếu chỉ nhận bản ghi đầy đủ.
+**Bản 2.2.0:** mặc định mới đếm **>500 lượt cho từng cặp user–recording**, giữ hết lượt của cặp đạt. Tổng 300+300 trên hai bài không đạt; không cộng lượt giữa các user. [Quy tắc và ví dụ](listenbrainz/docs/PAIR_THRESHOLD.md). State mới `state-interactions-pairs`; checkpoint cũ giữ quy tắc cũ khi resume rõ đường dẫn.
+
+- **`interactions`:** không đọc/lọc tuổi, giới tính, quốc gia người nghe. Mặc định giữ tất cả lượt của từng cặp user–recording có >500 lượt nghe đã mapping, khoảng đầu–cuối >60 ngày, ít nhất 2 recording love khác nhau; thu mọi field và giữ trạng thái thiếu metadata. Có tùy chọn `complete` nếu chỉ nhận bản ghi đầy đủ.
 - **`demographic`:** giữ bộ lọc complete-case, notebook và checkpoint cũ. State không có policy vẫn dùng chế độ cũ. Hai chế độ không dùng chung cursor; đổi chế độ/ngưỡng trên checkpoint sẽ bị từ chối.
 
 **Kaggle lần đầu:** [notebook start interactions](listenbrainz/notebooks/listenbrainz_interactions_kaggle_start.ipynb), CPU + Internet + Private → Save & Run All. **Các lần sau:** [notebook resume interactions](listenbrainz/notebooks/listenbrainz_interactions_kaggle.ipynb), Add Input là Output mới nhất đã lưu thành công. **Colab:** [mở interactions trong Colab](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_interactions_colab.ipynb), tự lưu vào Drive riêng.

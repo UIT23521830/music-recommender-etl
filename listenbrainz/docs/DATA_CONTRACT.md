@@ -1,4 +1,4 @@
-# Hợp đồng dữ liệu interactions v1
+# Hợp đồng dữ liệu interactions v2 — ngưỡng theo cặp user–recording
 
 Áp dụng khi `source-plan.json.policy.mode = interactions`. Tuổi, giới tính, quốc gia **người nghe** không có trong schema bắt buộc. Metadata country/gender của **nghệ sĩ** là thuộc tính entity âm nhạc, vẫn có thể thu từ nguồn; Group có gender không áp dụng.
 
@@ -9,6 +9,12 @@
 - Nghệ sĩ: `artist_mbid`; recording có `artist_mbids` là mảng vì có thể nhiều credit. `artist_credit` giữ chuỗi hiển thị.
 - Release: `release_mbid` là edition/release thật liên quan recording. Release có thể khác album nguồn người dùng gửi; không ghi đè `source_release_mbid`.
 - Thời gian: `listened_at`, `created` là Unix seconds UTC; `duration_ms` là milliseconds. `release_date` là chuỗi năm, năm-tháng hoặc ngày, đi kèm độ chính xác; không tự thêm 01/01.
+
+## Ngưỡng >500 lượt nghe
+
+Đếm riêng từng `(user_id, canonical recording_mbid)` sau chống trùng và kiểm tra mapping. Chỉ giữ cặp có hơn 500 sự kiện hợp lệ, giữ hết các lượt của cặp đó. Không cộng lượt của những user khác và không dùng tổng lượt user thay cho số lượt mỗi bài. Recording redirect được gộp trước khi đếm; bản gốc/remix/cover khác recording không tự gộp theo tên. Sau lọc cặp, tính lại khoảng hoạt động user và số bài love như trước. Love được đếm độc lập trên các recording đã mapping; không bắt bài love cũng đạt 500 lượt.
+
+Policy v1 thiếu `listen_threshold_scope` vẫn giữ ngưỡng tổng user; không chuyển ngầm.
 
 ## Listening history — listens.jsonl
 
@@ -22,7 +28,7 @@
 | release_name | string hoặc null | Tên album nguồn; null được giữ ở `available` |
 | recording_msid | UUID string hoặc null | ID MessyBrainz; có thể thiếu; không đồng nhất với MBID |
 
-Các cột provenance gồm `source_recording_mbid`, `source_release_mbid`, `source_artist_mbids`, `source` (member/row group/row), `mapping_source`, `inserted_at`, `dedup_key_strength`. `quality_status`, `mapping_validation`, `missing_fields` giải thích lý do nhận/độ thiếu. MSID được dùng để nối bổ sung chỉ khi cùng user có mapping duy nhất; không tạo MSID nếu nguồn thiếu.
+Các cột provenance gồm `source_recording_mbid`, `source_release_mbid`, `source_artist_mbids`, `source` (member/row group/row), `mapping_source`, `inserted_at`, `dedup_key_strength`. `user_recording_listen_count` ghi số lượt hợp lệ của cặp (luôn >500 trong đầu ra nhận), `listen_threshold_scope=user-recording` xác định phạm vi đếm. `quality_status`, `mapping_validation`, `missing_fields` giải thích lý do nhận/độ thiếu. MSID được dùng để nối bổ sung chỉ khi cùng user có mapping duy nhất; không tạo MSID nếu nguồn thiếu.
 
 `listens-all-mapped.jsonl` giữ các lượt ứng viên có MBID, gồm cả conflict/metadata thiếu/chưa tra do điều kiện lịch sử. Đó không phải toàn bộ lượt đã xác nhận. Hàng chưa có MBID vẫn nằm trong SQLite; không được đưa vào tập nhận mặc định.
 
@@ -61,12 +67,13 @@ Thu `artist_mbid`, `canonical_artist_mbid`, `name`, `type`, `country`, `area`, `
 
 ## User — users.jsonl
 
-Định danh + `api_listen_count` sơ bộ, nguồn identity/feedback, thời điểm quan sát, các thống kê sau làm sạch: `retained_listens`, `retained_history_span_days`, `retained_active_days_utc`, `distinct_retained_loved_recordings`, `listen_quality_counts`, `qualified`, `policy`. API count không thay thế retained count. Không thu tuổi, giới tính hay country của người nghe ở chế độ này.
+Định danh + `api_listen_count` sơ bộ, nguồn identity/feedback, thời điểm quan sát, các thống kê sau làm sạch: `retained_listens`, `retained_history_span_days`, `retained_active_days_utc`, `distinct_retained_loved_recordings`, `listen_quality_counts`, `qualified`, `policy`, `retained_user_recording_pairs`, `mapped_listens_before_pair_filter`. API count không thay thế retained count. Không thu tuổi, giới tính hay country của người nghe ở chế độ này.
 
 `users-all-candidates.jsonl` gồm người qua cổng activity/love sơ bộ, kể cả không đạt cuối. Các tài khoản bị loại ở cổng sơ bộ cùng nguyên nhân vẫn nằm trong SQLite. Không khẳng định các user chưa lưu lịch sử có thể nới điều kiện mà không đọc lại nguồn.
 
 ## Trạng thái, điều kiện và kiểm chứng
 
+- `below_user_recording_threshold`: lượt mapping hợp lệ nhưng cặp user–recording có <=500 lượt hợp lệ nên không vào tập nhận.
 - `mapped`: recording tồn tại, title/credit phù hợp, các credited artist nối được; có thể thiếu descriptor. Chỉ dùng ở `metadata_policy=available`.
 - `complete`: qua đầy đủ field theo complete-case, dùng ở `metadata_policy=complete` hoặc chế độ cũ.
 - `unmapped`: chưa có MBID; `mapping_metadata_conflict`: tên/artist/phiên bản không qua đối chiếu.

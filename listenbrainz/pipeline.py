@@ -31,7 +31,7 @@ LOG = logging.getLogger("listenbrainz.etl")
 def ensure_plan(state, http, args):
     plan = state.get("plan")
     if plan:
-        if plan.get("pipeline_version") not in ('2.0.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
+        if plan.get("pipeline_version") not in ('2.0.0','2.1.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
             raise ValueError("State belongs to a different pipeline version/batch policy; use a new state directory")
         for flag, key in (("listens_url", "listens"), ("feedback_url", "feedback")):
             if getattr(args, flag, None) and getattr(args, flag) != plan["sources"][key]["url"]:
@@ -54,6 +54,7 @@ def ensure_plan(state, http, args):
                       "One pinned public full listens snapshot; separately timestamped public feedback/profile observations"),
             "policy": contract,
             "strict_rules": {"retained_listens_gt": contract['min_listens_exclusive'],
+                             'listen_threshold_scope': contract.get('listen_threshold_scope','user'),
                              "retained_activity_days_gt": contract['min_activity_days_exclusive'],
                              "distinct_retained_loves_gte": contract['min_distinct_loves_inclusive'],
                              "public_age_gender_country_required": contract['mode'] == 'demographic'}}
@@ -180,7 +181,8 @@ def main(argv=None):
         command.add_argument('--mode', choices=policy.MODES, help='Omit to resume the existing policy; new default is legacy demographic')
         command.add_argument('--metadata-policy', choices=('available', 'complete'))
         command.add_argument('--release-validation', choices=('recording', 'tracklist'))
-        command.add_argument('--min-listens', type=int, help='Retained listen count must be strictly greater than this value (default 500)')
+        command.add_argument('--min-listens', type=int, help='Retained count per user-recording (new interactions default), or per user for legacy scope; exclusive, default 500')
+        command.add_argument('--listen-scope', choices=('user','user-recording'), help='Fresh interactions default: user-recording; existing plans keep their original scope')
         command.add_argument('--min-span-days', type=float, help='Activity value must be strictly greater than this value (default 60)')
         command.add_argument('--min-loves', type=int, help='Minimum distinct positive feedback recordings (default 2)')
         command.add_argument('--activity-metric', choices=('span', 'active-days'))
@@ -198,7 +200,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     # Explicit new mode gets an independent default; old invocations keep state/.
     if args.state is None:
-        args.state = ROOT / ('state-interactions' if getattr(args, 'mode', None) == 'interactions' else 'state')
+        folder = 'state'
+        if getattr(args,'mode',None) == 'interactions':
+            folder = 'state-interactions' if getattr(args,'listen_scope',None) == 'user' else 'state-interactions-pairs'
+        args.state = ROOT / folder
     args.state = args.state.resolve()
     if any(getattr(args, key, 1) <= 0 for key in ("max_state_gib", "min_free_gib", "max_db_gib", "interval", "release_checks", "max_feedback_mib", "max_row_group_mib")):
         parser.error("Size, interval and lookup limits must be positive")

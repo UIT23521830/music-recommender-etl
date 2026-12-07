@@ -242,6 +242,7 @@ class InteractionPolicyTests(Isolated):
 
 class InteractionExportTests(Isolated):
     def fixture(self, metadata_policy='available', **policy_args):
+        policy_args.setdefault('listen_scope','user')
         fixtures.ExportTests.fixture_dataset(self)
         with self.state.db:
             self.state.set('plan', {'policy': policy.make_policy('interactions', metadata_policy=metadata_policy, **policy_args)})

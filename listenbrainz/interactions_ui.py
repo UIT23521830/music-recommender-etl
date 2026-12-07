@@ -17,23 +17,23 @@ def validate(state, expected):
         row = db.execute("SELECT value FROM meta WHERE key='plan'").fetchone()
     plan = json.loads(row[0]) if row else None
     if not plan or plan.get('policy') != expected:
-        raise ValueError('Sai chế độ/checkpoint. Bản interactions không dùng cursor của bộ demographic; dữ liệu hiện có được giữ nguyên.')
+        raise ValueError('Sai policy hoặc phiên bản checkpoint. Bản đếm theo user–recording không dùng ngầm cursor của bộ tổng user v1 hoặc demographic; dữ liệu hiện có được giữ nguyên.')
     return plan
 
 
 def prepare(state, store, *, inputs=None, start_new=False, metadata_policy='available',
             release_validation='recording', min_listens=500, min_span_days=60,
-            min_loves=2, activity_metric='span'):
+            min_loves=2, activity_metric='span', listen_scope='user-recording'):
     state, store = Path(state).resolve(), Path(store).resolve()
     if state == store or state.is_relative_to(store) or store.is_relative_to(state):
         raise ValueError('State và checkpoint store phải là hai thư mục độc lập')
     expected = policy.make_policy('interactions', metadata_policy, release_validation,
-                                  min_listens, min_span_days, min_loves, activity_metric)
+                                  min_listens, min_span_days, min_loves, activity_metric,listen_scope)
     def initialize():
         args = ['init', '--state', str(state), '--mode', 'interactions', '--metadata-policy', metadata_policy,
                 '--release-validation', release_validation, '--min-listens', str(min_listens),
                 '--min-span-days', str(min_span_days), '--min-loves', str(min_loves),
-                '--activity-metric', activity_metric]
+                '--activity-metric', activity_metric, '--listen-scope',listen_scope]
         if pipeline.main(args) != 0:
             raise RuntimeError('Khởi tạo nguồn chưa thành công; chưa bắt đầu quét. Có thể chạy lại cell để thử tiếp.')
         validate(state, expected)
