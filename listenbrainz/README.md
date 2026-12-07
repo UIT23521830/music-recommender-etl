@@ -1,5 +1,8 @@
 # Music Recommender ETL
 
+**Quy tắc mới nhất — 2.3.0:** giữ bài khi user **love (`score=1`) HOẶC nghe >500 lần hợp lệ**; gắn `is_loved`, `is_high_frequency`, `selection_reason` (`love_only`, `high_frequency_only`, `both`). Hoạt động >60 ngày tính từ **toàn bộ lịch sử snapshot trước lọc**. Không yêu cầu user có >=2 love. Có bảng `preferences.jsonl` và README giải thích cờ ngay trong bộ xuất. State mới `state-preferences`; [định nghĩa và hướng dẫn](docs/PREFERENCES.md). Các đoạn mô tả 2.2/complete-case bên dưới là quy tắc cũ, chỉ dùng để resume checkpoint tương ứng.
+
+
 ## Hai chế độ thu thập
 
 **Bản 2.2.0:** mặc định mới đếm **>500 lượt cho từng cặp user–recording**, giữ hết lượt của cặp đạt. Tổng 300+300 trên hai bài không đạt; không cộng lượt giữa các user. [Quy tắc và ví dụ](docs/PAIR_THRESHOLD.md). State mới `state-interactions-pairs`; checkpoint cũ giữ quy tắc cũ khi resume rõ đường dẫn.

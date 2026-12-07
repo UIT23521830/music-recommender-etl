@@ -1,5 +1,7 @@
 # Music Recommender ETL
 
+**Quy tắc mới nhất — 2.3.0:** giữ bài khi user **love (`score=1`) HOẶC nghe >500 lần hợp lệ**; gắn `is_loved`, `is_high_frequency`, `selection_reason` (`love_only`, `high_frequency_only`, `both`). Hoạt động >60 ngày tính từ **toàn bộ lịch sử snapshot trước lọc**. Không yêu cầu user có >=2 love. Có bảng `preferences.jsonl` và README giải thích cờ ngay trong bộ xuất. State mới `state-preferences`; [định nghĩa và hướng dẫn](listenbrainz/docs/PREFERENCES.md). Các đoạn mô tả 2.2/complete-case bên dưới là quy tắc cũ, chỉ dùng để resume checkpoint tương ứng.
+
 [![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
 Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.

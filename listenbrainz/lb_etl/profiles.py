@@ -49,6 +49,7 @@ def seed_users(state, http, source, max_feedback_mib=256, max_lines=None):
     state.snapshot("feedback_users")
     cursor = state.get("feedback_seed_cursor", 0)
     ordinal, pending = 0, Counter()
+    or_rule = policy.preference_or(policy.current(state))
 
     def commit():
         with state.transaction(8 * MIB):
@@ -83,7 +84,7 @@ def seed_users(state, http, source, max_feedback_mib=256, max_lines=None):
                     if not isinstance(row, dict) or "user_name" not in row or "feedback" not in row:
                         raise ValueError("Unsupported feedback dump schema; checkpoint preserved")
                     name = row["user_name"]
-                    if row["feedback"] == 1 and isinstance(name, str) and 0 < len(name) <= 255:
+                    if (or_rule or row["feedback"] == 1) and isinstance(name, str) and 0 < len(name) <= 255:
                         pending[name] += 1
                     if ordinal % 5000 == 0:
                         commit()
@@ -197,9 +198,11 @@ def interaction_basics(http, name, data, contract):
     if type(total) is not int or total < 0:
         raise ValueError('Invalid API listen count schema')
     data['api_listen_count'] = total
-    if policy.per_user_recording(contract):
+    if policy.preference_or(contract):
+        data['api_count_gate_semantics'] = 'Observed only; low listen count cannot reject love-only items'
+    elif policy.per_user_recording(contract):
         data['api_count_gate_semantics'] = 'Necessary total-count prefilter only; final threshold is per user and canonical recording after cleaning'
-    if total <= contract['min_listens_exclusive']:
+    if not policy.preference_or(contract) and total <= contract['min_listens_exclusive']:
         data['reason'] = 'api_listen_count_below_policy'
         return 'ineligible', None
     identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method='POST')
@@ -293,7 +296,7 @@ def prepare_profiles(state, http, max_users=None):
                 count = collect_feedback(state, http, name, numeric, data)
                 preliminary_loves = data['distinct_positive_feedback_entities'] if new_mode else count
                 status = "eligible" if preliminary_loves >= contract['min_distinct_loves_inclusive'] else "ineligible"
-                data["reason"] = (("activity_and_love_gate_passed" if new_mode else "profile_and_love_gate_passed")
+                data["reason"] = (("identity_and_feedback_observed_no_item_gate_yet" if policy.preference_or(contract) else "activity_and_love_gate_passed" if new_mode else "profile_and_love_gate_passed")
                                   if status == "eligible" else
                                   ('insufficient_distinct_feedback_entities' if new_mode else 'fewer_than_two_distinct_mapped_loves'))
         except requests.HTTPError as error:

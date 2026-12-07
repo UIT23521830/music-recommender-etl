@@ -163,6 +163,7 @@ class PublicationReviewTests(Isolated):
 class LocalHttpIntegrationTests(Isolated):
     MODE = None
     SCOPE = 'user'
+    SELECTION = 'listen-threshold'
 
     def test_complete_pipeline_over_http_resume_retry_and_no_repeat(self):
         self.state.close()
@@ -245,7 +246,7 @@ class LocalHttpIntegrationTests(Isolated):
         args = ["run", "--state", str(self.root), "--listens-url", base + "/listens.tar", "--feedback-url", base + "/feedback.tar.zst"]
         if self.MODE:
             # Regression for the previous per-user policy remains explicit.
-            args += ['--mode', self.MODE, '--listen-scope', self.SCOPE]
+            args += ['--mode', self.MODE, '--listen-scope', self.SCOPE,'--selection-rule',self.SELECTION]
         try:
             with mock.patch.object(requests.adapters.HTTPAdapter, "send", new=local_send), mock.patch("lb_etl.io.pause"):
                 self.assertEqual(pipeline.main(args + ["--max-batches", "1"]), 0)
@@ -264,6 +265,10 @@ class LocalHttpIntegrationTests(Isolated):
                 if self.MODE == 'interactions':
                     self.assertFalse(any('/musicbrainz.org/user/' in p or '/area/' in p or '/release/' in p for p in counts))
                     self.assertEqual(result['collection_mode'], 'interactions')
+                    if self.SELECTION == 'love-or-frequent':
+                        self.assertEqual(result['version'],3)
+                        self.assertEqual(result['files']['preferences.jsonl']['rows'],2)
+                        self.assertEqual(result['flag_documentation'],'README.md')
         finally:
             server.shutdown()
             server.server_close()
@@ -277,3 +282,9 @@ class InteractionHttpIntegrationTests(LocalHttpIntegrationTests):
 class PairHttpIntegrationTests(LocalHttpIntegrationTests):
     MODE = 'interactions'
     SCOPE = 'user-recording'
+
+
+class PreferenceHttpIntegrationTests(LocalHttpIntegrationTests):
+    MODE = 'interactions'
+    SCOPE = 'user-recording'
+    SELECTION = 'love-or-frequent'

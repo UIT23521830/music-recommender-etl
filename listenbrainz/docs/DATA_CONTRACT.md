@@ -1,4 +1,4 @@
-# Hợp đồng dữ liệu interactions v2 — ngưỡng theo cặp user–recording
+# Hợp đồng dữ liệu interactions v3 — love hoặc nghe nhiều
 
 Áp dụng khi `source-plan.json.policy.mode = interactions`. Tuổi, giới tính, quốc gia **người nghe** không có trong schema bắt buộc. Metadata country/gender của **nghệ sĩ** là thuộc tính entity âm nhạc, vẫn có thể thu từ nguồn; Group có gender không áp dụng.
 
@@ -10,11 +10,15 @@
 - Release: `release_mbid` là edition/release thật liên quan recording. Release có thể khác album nguồn người dùng gửi; không ghi đè `source_release_mbid`.
 - Thời gian: `listened_at`, `created` là Unix seconds UTC; `duration_ms` là milliseconds. `release_date` là chuỗi năm, năm-tháng hoặc ngày, đi kèm độ chính xác; không tự thêm 01/01.
 
-## Ngưỡng >500 lượt nghe
+## Quy tắc chọn bài và cờ
 
-Đếm riêng từng `(user_id, canonical recording_mbid)` sau chống trùng và kiểm tra mapping. Chỉ giữ cặp có hơn 500 sự kiện hợp lệ, giữ hết các lượt của cặp đó. Không cộng lượt của những user khác và không dùng tổng lượt user thay cho số lượt mỗi bài. Recording redirect được gộp trước khi đếm; bản gốc/remix/cover khác recording không tự gộp theo tên. Sau lọc cặp, tính lại khoảng hoạt động user và số bài love như trước. Love được đếm độc lập trên các recording đã mapping; không bắt bài love cũng đạt 500 lượt.
+Giữ recording mapping được nếu **score=1 của user HOẶC user nghe recording đó >500 lượt hợp lệ**. Cờ `is_loved`, `is_high_frequency`, `selection_reason` phân biệt `love_only`, `high_frequency_only`, `both`. Xem [định nghĩa, ví dụ và cách giao dữ liệu](PREFERENCES.md).
 
-Policy v1 thiếu `listen_threshold_scope` vẫn giữ ngưỡng tổng user; không chuyển ngầm.
+Policy v3 dùng thời gian đầu–cuối của **tất cả lịch sử snapshot trước lọc** để xét >60 ngày. Không bắt user có >=2 love. `observed_feedback_score` là 1/null; null không đồng nghĩa score 0/-1. Policy v1/v2 giữ nguyên phép lọc cũ khi resume, không tự chuyển.
+
+## Preferences — preferences.jsonl
+
+Một dòng/user–canonical recording: `user_id`, `listenbrainz_numeric_id`, `recording_mbid`, `user_recording_listen_count`, `is_loved`, `is_high_frequency`, `selection_reason`, `selection_rule`, `listen_threshold_exclusive`, `observed_feedback_score`, `feedback_status`, `count_scope`, `feedback_source`. Bài love không có sự kiện trong snapshot có count=0 và không sinh lượt nghe giả. Mọi recording/artist được giữ vẫn phải mapping hợp lệ.
 
 ## Listening history — listens.jsonl
 
@@ -28,7 +32,7 @@ Policy v1 thiếu `listen_threshold_scope` vẫn giữ ngưỡng tổng user; kh
 | release_name | string hoặc null | Tên album nguồn; null được giữ ở `available` |
 | recording_msid | UUID string hoặc null | ID MessyBrainz; có thể thiếu; không đồng nhất với MBID |
 
-Các cột provenance gồm `source_recording_mbid`, `source_release_mbid`, `source_artist_mbids`, `source` (member/row group/row), `mapping_source`, `inserted_at`, `dedup_key_strength`. `user_recording_listen_count` ghi số lượt hợp lệ của cặp (luôn >500 trong đầu ra nhận), `listen_threshold_scope=user-recording` xác định phạm vi đếm. `quality_status`, `mapping_validation`, `missing_fields` giải thích lý do nhận/độ thiếu. MSID được dùng để nối bổ sung chỉ khi cùng user có mapping duy nhất; không tạo MSID nếu nguồn thiếu.
+Các cột provenance gồm `source_recording_mbid`, `source_release_mbid`, `source_artist_mbids`, `source` (member/row group/row), `mapping_source`, `inserted_at`, `dedup_key_strength`. `user_recording_listen_count` ghi số lượt hợp lệ của cặp (có thể <=500 cho bài love, kể cả 0 nếu không có sự kiện snapshot), `listen_threshold_scope=user-recording` xác định phạm vi đếm. `quality_status`, `mapping_validation`, `missing_fields` giải thích lý do nhận/độ thiếu. MSID được dùng để nối bổ sung chỉ khi cùng user có mapping duy nhất; không tạo MSID nếu nguồn thiếu.
 
 `listens-all-mapped.jsonl` giữ các lượt ứng viên có MBID, gồm cả conflict/metadata thiếu/chưa tra do điều kiện lịch sử. Đó không phải toàn bộ lượt đã xác nhận. Hàng chưa có MBID vẫn nằm trong SQLite; không được đưa vào tập nhận mặc định.
 
@@ -67,17 +71,17 @@ Thu `artist_mbid`, `canonical_artist_mbid`, `name`, `type`, `country`, `area`, `
 
 ## User — users.jsonl
 
-Định danh + `api_listen_count` sơ bộ, nguồn identity/feedback, thời điểm quan sát, các thống kê sau làm sạch: `retained_listens`, `retained_history_span_days`, `retained_active_days_utc`, `distinct_retained_loved_recordings`, `listen_quality_counts`, `qualified`, `policy`, `retained_user_recording_pairs`, `mapped_listens_before_pair_filter`. API count không thay thế retained count. Không thu tuổi, giới tính hay country của người nghe ở chế độ này.
+Định danh + `api_listen_count` sơ bộ, nguồn identity/feedback, thời điểm quan sát, các thống kê sau làm sạch: `retained_listens`, `retained_history_span_days`, `retained_active_days_utc`, `distinct_retained_loved_recordings`, `listen_quality_counts`, `qualified`, `policy`, `retained_user_recording_pairs`, `mapped_listens_before_pair_filter`, `history_first_listened_at`, `history_last_listened_at`, `history_span_days`, `history_active_days_utc`, `activity_history`, `preferred_recordings`, `selection_reason_counts`. Khoảng hoạt động dùng toàn bộ lịch sử snapshot trước lọc; retained_history_span_days chỉ mô tả phần giữ lại. API count không thay thế retained count. Không thu tuổi, giới tính hay country của người nghe ở chế độ này.
 
 `users-all-candidates.jsonl` gồm người qua cổng activity/love sơ bộ, kể cả không đạt cuối. Các tài khoản bị loại ở cổng sơ bộ cùng nguyên nhân vẫn nằm trong SQLite. Không khẳng định các user chưa lưu lịch sử có thể nới điều kiện mà không đọc lại nguồn.
 
 ## Trạng thái, điều kiện và kiểm chứng
 
-- `below_user_recording_threshold`: lượt mapping hợp lệ nhưng cặp user–recording có <=500 lượt hợp lệ nên không vào tập nhận.
+- `not_selected_by_preference_rule`: lượt mapping hợp lệ nhưng bài không có love quan sát được và số lượt của cặp <=500. `below_user_recording_threshold` vẫn dùng ở policy v2 cũ.
 - `mapped`: recording tồn tại, title/credit phù hợp, các credited artist nối được; có thể thiếu descriptor. Chỉ dùng ở `metadata_policy=available`.
 - `complete`: qua đầy đủ field theo complete-case, dùng ở `metadata_policy=complete` hoặc chế độ cũ.
 - `unmapped`: chưa có MBID; `mapping_metadata_conflict`: tên/artist/phiên bản không qua đối chiếu.
 - `recording_not_found`: recording không có kết quả đã dùng; `artist_or_recording_core_missing`: thiếu thông tin entity để nối.
 - `metadata_incomplete` / `listen_field_missing`: không đủ yêu cầu strict; `metadata_deferred_history`: không tra vì user không qua điều kiện cần trên lịch sử trước metadata.
 
-Manifest giữ policy, URL/validator nguồn, hash feedback, số dòng/hash/kích thước của bảy bảng, revision đầu vào và giới hạn bằng chứng mapping. Full archive SHA-256 không được tuyên bố vì đọc chọn lọc qua Range. Snapshot hoàn tất chỉ có nghĩa đã duyệt phạm vi nguồn đã ghim; không có nghĩa mọi bài đều map được hay mọi user đủ điều kiện.
+Manifest giữ policy, URL/validator nguồn, hash feedback, số dòng/hash/kích thước của tám bảng (policy v3), định nghĩa cờ và checksum README đi kèm, revision đầu vào và giới hạn bằng chứng mapping. Full archive SHA-256 không được tuyên bố vì đọc chọn lọc qua Range. Snapshot hoàn tất chỉ có nghĩa đã duyệt phạm vi nguồn đã ghim; không có nghĩa mọi bài đều map được hay mọi user đủ điều kiện.

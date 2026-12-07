@@ -1,5 +1,8 @@
 # Kiểm thử bản 2.2.0 — 07/12/2026
 
+**Lưu ý phiên bản:** quy tắc mới nhất là OR (love hoặc nghe >500 lần), thời gian hoạt động tính trước lọc. Xem [PREFERENCES.md](PREFERENCES.md). Nội dung dưới mô tả phiên bản trước, được giữ để giải thích checkpoint cũ.
+
+
 ## Kiểm thử tự động
 
 **136 kiểm thử pass trên Windows, Python 3.13.2**, chạy từ đúng cây mã chuẩn bị xuất bản, tổng thời gian lần cuối 142,916 giây. Gồm 103 kiểm thử cũ, 22 kiểm thử policy/field/mapping/resume, 9 kiểm thử ngưỡng từng cặp và hai phép thử HTTP đầu-cuối bổ sung cho interactions/từng cặp. `python -X utf8 -B run_tests.py` tạo báo cáo riêng tại `test-results/unit-tests.json`; báo cáo chứa dữ liệu máy cục bộ không được commit. GitHub Actions kiểm tra Linux/Windows và cài package trên mỗi push có thay đổi pipeline.

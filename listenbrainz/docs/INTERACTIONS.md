@@ -1,5 +1,8 @@
 # Thu dữ liệu tương tác, giữ tùy chọn nhân khẩu học cũ
 
+**Lưu ý phiên bản:** quy tắc mới nhất là OR (love hoặc nghe >500 lần), thời gian hoạt động tính trước lọc. Xem [PREFERENCES.md](PREFERENCES.md). Nội dung dưới mô tả phiên bản trước, được giữ để giải thích checkpoint cũ.
+
+
 ## Hai chế độ độc lập
 
 | | `demographic` — giữ cách cũ | `interactions` — yêu cầu mới |

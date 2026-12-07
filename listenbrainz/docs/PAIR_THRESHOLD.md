@@ -1,5 +1,8 @@
 # Điều kiện đúng: mỗi user nghe mỗi recording hơn 500 lần
 
+**Lưu ý phiên bản:** quy tắc mới nhất là OR (love hoặc nghe >500 lần), thời gian hoạt động tính trước lọc. Xem [PREFERENCES.md](PREFERENCES.md). Nội dung dưới mô tả phiên bản trước, được giữ để giải thích checkpoint cũ.
+
+
 Từ bản 2.2.0, policy interactions mới mặc định `listen_threshold_scope=user-recording`.
 
 | User | Recording | Số lượt hợp lệ | Kết quả của cặp |

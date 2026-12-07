@@ -2,6 +2,7 @@ param(
     [string]$StateDir,
     [ValidateSet('demographic','interactions')][string]$Mode,
     [ValidateSet('user','user-recording')][string]$ListenScope,
+    [ValidateSet('love-or-frequent','listen-threshold')][string]$SelectionRule,
     [switch]$ResumeOnNetwork,
     [int]$RetrySeconds = 300,
     [int]$MaxRestarts = 12,
@@ -16,12 +17,13 @@ if ([string]::IsNullOrWhiteSpace($scriptDirectory)) {
     $scriptDirectory = [System.IO.Path]::GetDirectoryName($scriptFile)
 }
 if ([string]::IsNullOrWhiteSpace($StateDir)) {
-    $stateFolder = if ($Mode -eq 'interactions' -and $ListenScope -ne 'user') { 'state-interactions-pairs' } elseif ($Mode -eq 'interactions') { 'state-interactions' } else { 'state' }
+    $stateFolder = if ($Mode -eq 'interactions' -and $ListenScope -ne 'user' -and $SelectionRule -ne 'listen-threshold') { 'state-preferences' } elseif ($Mode -eq 'interactions' -and $ListenScope -ne 'user') { 'state-interactions-pairs' } elseif ($Mode -eq 'interactions') { 'state-interactions' } else { 'state' }
     $StateDir = Join-Path $scriptDirectory $stateFolder
 }
 $modeArgs = @()
 if (-not [string]::IsNullOrWhiteSpace($Mode)) { $modeArgs = @('--mode', $Mode) }
 if (-not [string]::IsNullOrWhiteSpace($ListenScope)) { $modeArgs += @('--listen-scope', $ListenScope) }
+if (-not [string]::IsNullOrWhiteSpace($SelectionRule)) { $modeArgs += @('--selection-rule', $SelectionRule) }
 if ($RetrySeconds -lt 1 -or $MaxRestarts -lt 0) { throw 'RetrySeconds must be positive; MaxRestarts must be zero or positive.' }
 $pythonExe = Join-Path $scriptDirectory '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonExe)) { $pythonExe = 'python' }

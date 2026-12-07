@@ -346,6 +346,7 @@ def report_progress(state, store, checkpoint=None, *, event="progress", session_
               'collection_mode': view.get('collection_mode', 'demographic'),
               'metadata_policy': view.get('metadata_policy'),
               'listen_threshold_scope': view.get('listen_threshold_scope','user'),
+              'selection_rule':view.get('selection_rule','listen-threshold'),
               "profiles": f"{view.get('users_checked', 0)}/{view.get('users_discovered', 0)}",
               "eligible": view.get("users_profile_eligible", 0),
               'history_candidates': view.get('users_history_candidates'),

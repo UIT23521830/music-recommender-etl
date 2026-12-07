@@ -31,7 +31,7 @@ LOG = logging.getLogger("listenbrainz.etl")
 def ensure_plan(state, http, args):
     plan = state.get("plan")
     if plan:
-        if plan.get("pipeline_version") not in ('2.0.0','2.1.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
+        if plan.get("pipeline_version") not in ('2.0.0','2.1.0','2.2.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
             raise ValueError("State belongs to a different pipeline version/batch policy; use a new state directory")
         for flag, key in (("listens_url", "listens"), ("feedback_url", "feedback")):
             if getattr(args, flag, None) and getattr(args, flag) != plan["sources"][key]["url"]:
@@ -49,12 +49,13 @@ def ensure_plan(state, http, args):
             "sources": sources, "release_checks": getattr(args, "release_checks", 10),
             "wikidata": (not args.no_wikidata if getattr(args, 'no_wikidata', None) is not None
                          else contract['mode'] == 'demographic'),
-            "scope": ('One pinned full listens snapshot of positive-feedback-seeded accounts; no demographic profile requests'
+            "scope": ('One pinned full listens snapshot of feedback-seeded accounts; no demographic profile requests'
                       if contract['mode'] == 'interactions' else
                       "One pinned public full listens snapshot; separately timestamped public feedback/profile observations"),
             "policy": contract,
             "strict_rules": {"retained_listens_gt": contract['min_listens_exclusive'],
                              'listen_threshold_scope': contract.get('listen_threshold_scope','user'),
+                             'selection_rule':contract.get('selection_rule','listen-threshold'),
                              "retained_activity_days_gt": contract['min_activity_days_exclusive'],
                              "distinct_retained_loves_gte": contract['min_distinct_loves_inclusive'],
                              "public_age_gender_country_required": contract['mode'] == 'demographic'}}
@@ -183,8 +184,9 @@ def main(argv=None):
         command.add_argument('--release-validation', choices=('recording', 'tracklist'))
         command.add_argument('--min-listens', type=int, help='Retained count per user-recording (new interactions default), or per user for legacy scope; exclusive, default 500')
         command.add_argument('--listen-scope', choices=('user','user-recording'), help='Fresh interactions default: user-recording; existing plans keep their original scope')
+        command.add_argument('--selection-rule',choices=('love-or-frequent','listen-threshold'),help='New interactions default: keep score=1 OR clean user-recording count >500; old checkpoints retain their rule')
         command.add_argument('--min-span-days', type=float, help='Activity value must be strictly greater than this value (default 60)')
-        command.add_argument('--min-loves', type=int, help='Minimum distinct positive feedback recordings (default 2)')
+        command.add_argument('--min-loves', type=int, help='Legacy minimum distinct loves; OR policy requires 0 and has no user love-count gate')
         command.add_argument('--activity-metric', choices=('span', 'active-days'))
     commands["init"].add_argument("--release-checks", type=int, default=10)
     wd = commands['init'].add_mutually_exclusive_group()
@@ -202,7 +204,8 @@ def main(argv=None):
     if args.state is None:
         folder = 'state'
         if getattr(args,'mode',None) == 'interactions':
-            folder = 'state-interactions' if getattr(args,'listen_scope',None) == 'user' else 'state-interactions-pairs'
+            folder = ('state-interactions' if getattr(args,'listen_scope',None) == 'user' else
+                      'state-interactions-pairs' if getattr(args,'selection_rule',None) == 'listen-threshold' else 'state-preferences')
         args.state = ROOT / folder
     args.state = args.state.resolve()
     if any(getattr(args, key, 1) <= 0 for key in ("max_state_gib", "min_free_gib", "max_db_gib", "interval", "release_checks", "max_feedback_mib", "max_row_group_mib")):

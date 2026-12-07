@@ -10,12 +10,52 @@ import shutil
 import uuid
 import re
 
-from .io import MIB, atomic_json, utcnow
+from .io import MIB, atomic_json, atomic_bytes, utcnow
 from .metadata import match_listen
 from . import policy
 
 
 TABLES = ("users", "users-all-candidates", "listens", "listens-all-mapped", "feedback", "recordings", "artists")
+PREFERENCE_TABLES = TABLES + ('preferences',)
+FLAG_DEFINITIONS = {
+    'is_loved':'True only when positive feedback (score=1) by this user resolves to this recording.',
+    'is_high_frequency':'True when this user has >500 cleaned mapped listens of this canonical recording (or the pinned threshold).',
+    'selection_reason':{'love_only':'Love observed; listen count <= threshold.',
+                        'high_frequency_only':'Listen count > threshold; no positive feedback observed.',
+                        'both':'Love observed AND listen count > threshold.'},
+    'observed_feedback_score':'1 for observed love, null otherwise. Null does NOT mean 0, -1, or verified absence of all feedback.',
+    'user_recording_listen_count':'All clean mapped events in the pinned snapshot, after deduplication and canonical recording redirects.',
+    'activity_history':'User first/last timestamps come from ALL collected snapshot listens before filtering songs or mapping.',
+}
+PREFERENCES_README = '''# Bộ dữ liệu yêu thích — quy tắc OR
+
+Giữ bài khi: (feedback của chính user có score = 1) HOẶC (user nghe bản thu đó hơn 500 lần hợp lệ).
+Mapping recording/nghệ sĩ vẫn bắt buộc. Không có trần 500 lượt; giữ mọi lượt hợp lệ của bài được chọn.
+
+| selection_reason | is_loved | is_high_frequency | Nghĩa |
+| --- | --- | --- | --- |
+| love_only | true | false | Có love; số lượt nghe <=500 |
+| high_frequency_only | false | true | >500 lượt; chưa quan sát love |
+| both | true | true | Có love và >500 lượt |
+
+Ngưỡng thực tế nằm trong manifest.source_plan.policy.min_listens_exclusive (mặc định 500).
+observed_feedback_score là 1 hoặc null; null không phải 0/-1. Collector chỉ yêu cầu feedback dương,
+nên không kết luận bài không có đánh giá hoặc không bị hate chỉ từ is_loved=false.
+
+preferences.jsonl là bảng một dòng/user–canonical recording, gồm cờ và số lượt.
+listens.jsonl là từng sự kiện nghe thật của bài được giữ; feedback.jsonl là love đã nối metadata.
+Love không có sự kiện trong listens snapshot vẫn có thể nằm ở preferences/feedback với count=0;
+không có lượt nghe giả. Ba bảng cùng nối recordings.jsonl bằng recording_mbid, rồi artist_mbids nối artists.jsonl.
+users.jsonl chứa khoảng hoạt động: history_first_listened_at đến history_last_listened_at
+trên TẤT CẢ lịch sử đã thu trong snapshot, trước lọc bài; yêu cầu >60 ngày mặc định.
+retained_history_span_days chỉ mô tả lượt giữ lại, không dùng cho điều kiện hoạt động của policy này.
+Không còn điều kiện user phải love ít nhất hai bài; user cần >=1 bài đạt OR và đạt khoảng hoạt động.
+
+available cho phép descriptor thiếu được ghi null/[]; complete yêu cầu đủ trường theo policy.
+Nguồn feedback và lịch sử có mốc quan sát khác nhau. Phạm vi user là các tài khoản xuất hiện
+trong feedback dump đã ghim, không phải mọi tài khoản ListenBrainz; không yêu cầu nhân khẩu học.
+Xem field_definitions, source_plan, mapping_evidence và checksum trong manifest.json.
+'''
 
 
 class JsonLines:
@@ -59,7 +99,8 @@ class JsonLines:
 def check_manifest(path, expected_signature=None):
     path = Path(path).resolve()
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    if manifest.get("version") != 2 or set(manifest.get("files", {})) != {name + ".jsonl" for name in TABLES}:
+    tables = PREFERENCE_TABLES if manifest.get('version') == 3 else TABLES
+    if manifest.get("version") not in (2,3) or set(manifest.get("files", {})) != {name + ".jsonl" for name in tables}:
         raise ValueError("Export manifest is incomplete or has an unsupported version")
     if expected_signature is not None and manifest.get("input_signature") != expected_signature:
         raise ValueError("Export input revision differs; use export --rebuild for changed input")
@@ -79,6 +120,14 @@ def check_manifest(path, expected_signature=None):
             raise ValueError(f"Export checksum/count mismatch: {name}")
     if manifest["files"]["users.jsonl"]["rows"] != manifest["users_qualified"]:
         raise ValueError("Qualified user count differs from users.jsonl")
+    if manifest.get('version') == 3:
+        info = manifest.get('documentation') or {}
+        if info.get('file') != 'README.md':
+            raise ValueError('Preferences dataset is missing its portable field documentation')
+        readme=path.parent/'README.md'
+        content=readme.read_bytes()
+        if len(content)!=info['bytes'] or hashlib.sha256(content).hexdigest()!=info['sha256']:
+            raise ValueError('Preferences README checksum mismatch')
     return manifest
 
 
@@ -140,6 +189,7 @@ def publish(state, force=False):
     available = new_mode and contract['metadata_policy'] == 'available'
     accepted = 'mapped' if available else 'complete'
     pair_scope = policy.per_user_recording(contract)
+    or_rule = policy.preference_or(contract)
     signature = state.input_signature()
     recovered = recover_attempt(state, signature)
     if recovered is not None:
@@ -234,10 +284,13 @@ def publish(state, force=False):
     if pair_scope:
         with state.transaction(8*MIB):
             state.db.execute('DELETE FROM retained_pairs')
+            if or_rule:
+                state.db.execute('DELETE FROM user_preferences')
     for user in state.db.execute("SELECT * FROM users WHERE status='eligible' ORDER BY numeric_id"):
         profile = json.loads(user["data"])
         counts, raw_first, raw_last, first, last = Counter(), None, None, None, None
         active_dates = set()
+        raw_active_dates = set()
         pair_counts = Counter()
         for row in state.db.execute("SELECT data FROM listens WHERE user_id=? ORDER BY listened_at", (user["numeric_id"],)):
             listen = json.loads(row[0])
@@ -246,6 +299,8 @@ def publish(state, force=False):
             at = listen["listened_at"]
             raw_first = at if raw_first is None else min(raw_first, at)
             raw_last = at if raw_last is None else max(raw_last, at)
+            if or_rule:
+                raw_active_dates.add(at//86400)
             if status == accepted:
                 pair_counts[listen['recording_mbid']] += 1
                 first = at if first is None else min(first, at)
@@ -253,14 +308,35 @@ def publish(state, force=False):
                 active_dates.add(at // 86400)
         mapped_before_pair_filter = counts[accepted]
         passing_pairs = {mid:n for mid,n in pair_counts.items() if n > contract['min_listens_exclusive']}
+        user_loves = {item['recording_mbid']:item for item in complete_feedback(user['name'])} if or_rule else {}
+        if or_rule:
+            # Include loved recordings even with zero historical listens in this
+            # snapshot: preferences/feedback expose them without fake events.
+            passing_pairs.update({mid:pair_counts.get(mid,0) for mid in user_loves})
         if pair_scope:
             # Count after mapping/quality and canonical redirect, then retain all
             # events of passing pairs. No top-500 truncation is ever applied.
             with state.transaction(8*MIB):
                 state.db.executemany('INSERT INTO retained_pairs VALUES (?,?,?)',
                     [(user['numeric_id'],mid,n) for mid,n in passing_pairs.items()])
+                if or_rule:
+                    items=[]
+                    for mid,n in sorted(passing_pairs.items()):
+                        loved = mid in user_loves
+                        frequent = n > contract['min_listens_exclusive']
+                        value={'user_id':user['name'],'listenbrainz_numeric_id':user['numeric_id'],
+                               'recording_mbid':mid,'user_recording_listen_count':n,
+                               'is_loved':loved,'is_high_frequency':frequent,
+                               'selection_reason':'both' if loved and frequent else 'love_only' if loved else 'high_frequency_only',
+                               'selection_rule':'love-or-frequent','listen_threshold_exclusive':contract['min_listens_exclusive'],
+                               'observed_feedback_score':1 if loved else None,
+                               'feedback_status':'love_observed' if loved else 'no_positive_feedback_observed',
+                               'count_scope':'cleaned events in pinned listens snapshot',
+                               'feedback_source':user_loves[mid]['source'] if loved else None}
+                        items.append((user['numeric_id'],mid,json.dumps(value,ensure_ascii=False)))
+                    state.db.executemany('INSERT INTO user_preferences VALUES (?,?,?)',items)
             retained = sum(passing_pairs.values())
-            counts['below_user_recording_threshold'] = counts[accepted]-retained
+            counts['not_selected_by_preference_rule' if or_rule else 'below_user_recording_threshold'] = counts[accepted]-retained
             counts[accepted] = retained
             first, last, active_dates = None, None, set()
             for row in state.db.execute('SELECT data FROM listens WHERE user_id=? ORDER BY listened_at',(user['numeric_id'],)):
@@ -273,8 +349,11 @@ def publish(state, force=False):
                 active_dates.add(at//86400)
         love_count = sum(1 for _ in complete_feedback(user["name"]))
         span = (last - first) / 86400 if first is not None else 0
+        raw_span = (raw_last-raw_first)/86400 if raw_first is not None else 0
         demographics = profile.get("age") is not None and bool(profile.get("gender")) and bool(profile.get("country")) and profile.get("listenbrainz_numeric_id") == user["numeric_id"]
         activity = span if contract['activity_metric'] == 'span' else len(active_dates)
+        if or_rule:
+            activity = raw_span if contract['activity_metric']=='span' else len(raw_active_dates)
         listen_gate = bool(passing_pairs) if pair_scope else counts[accepted] > contract['min_listens_exclusive']
         passed = bool((new_mode or demographics) and listen_gate
                       and activity > contract['min_activity_days_exclusive']
@@ -295,6 +374,15 @@ def publish(state, force=False):
                 stats.update(listen_threshold_scope='user-recording',
                              mapped_listens_before_pair_filter=mapped_before_pair_filter,
                              retained_user_recording_pairs=len(passing_pairs))
+            if or_rule:
+                stats.update(activity_history='all-before-item-filter',history_first_listened_at=raw_first,
+                             history_last_listened_at=raw_last,history_span_days=raw_span,
+                             history_active_days_utc=len(raw_active_dates),selection_rule='love-or-frequent',
+                             span_definition='Qualification uses first-to-last of ALL collected snapshot listens before item filtering',
+                             preferred_recordings=len(passing_pairs),
+                             selection_reason_counts=dict(Counter('both' if mid in user_loves and n>contract['min_listens_exclusive'] else
+                                                                  'love_only' if mid in user_loves else 'high_frequency_only'
+                                                                  for mid,n in passing_pairs.items())))
         profiles.append((user["name"], stats))
         if passed:
             qualified.add(user["numeric_id"])
@@ -309,12 +397,16 @@ def publish(state, force=False):
     writers = {}
     totals = Counter()
     @lru_cache(maxsize=1024)
+    def preference(uid,mid):
+        row = state.db.execute('SELECT data FROM user_preferences WHERE user_id=? AND recording_mbid=?',(uid,mid)).fetchone()
+        return json.loads(row[0]) if row else None
+    @lru_cache(maxsize=1024)
     def retained_pair_count(uid,mid):
         row = state.db.execute('SELECT listen_count FROM retained_pairs WHERE user_id=? AND recording_mbid=?',(uid,mid)).fetchone()
         return row[0] if row else 0
     try:
         building.mkdir()
-        for name in TABLES:
+        for name in PREFERENCE_TABLES if or_rule else TABLES:
             writers[name] = JsonLines(building / (name + ".jsonl"), state.budget)
         for name, stats in profiles:
             profile = {**json.loads(state.db.execute("SELECT data FROM users WHERE name=?", (name,)).fetchone()[0]), **stats}
@@ -325,11 +417,13 @@ def publish(state, force=False):
             listen = json.loads(row["data"])
             status = quality(listen)
             pair_count = retained_pair_count(row['user_id'],listen.get('recording_mbid')) if pair_scope else None
-            if pair_scope and status == accepted and not pair_count:
-                status = 'below_user_recording_threshold'
+            selected = preference(row['user_id'],listen.get('recording_mbid')) if or_rule else None
+            if pair_scope and status == accepted and (selected is None if or_rule else not pair_count):
+                status = 'not_selected_by_preference_rule' if or_rule else 'below_user_recording_threshold'
             totals[status] += 1
             if listen.get("recording_mbid"):
-                writers["listens-all-mapped"].add({**listen, "quality_status": status})
+                writers["listens-all-mapped"].add({**listen, "quality_status": status,
+                    **({k:selected[k] for k in ('is_loved','is_high_frequency','selection_reason','user_recording_listen_count')} if selected else {})})
             if row["user_id"] in qualified and status == accepted:
                 if new_mode:
                     listen = {**listen, 'quality_status': status,
@@ -337,26 +431,36 @@ def publish(state, force=False):
                               'missing_fields': [k for k in ('recording_msid', 'release_name') if not listen.get(k)]}
                     if pair_scope:
                         listen.update(user_recording_listen_count=pair_count,listen_threshold_scope='user-recording')
+                    if selected:
+                        listen.update({k:selected[k] for k in ('is_loved','is_high_frequency','selection_reason','selection_rule','observed_feedback_score','feedback_status')})
                 writers["listens"].add(listen)
             if sum(totals.values()) % 2000 == 0:
                 state.progress(exported_listens=sum(totals.values()))
         for name, stats in profiles:
             if stats["qualified"]:
                 for item in complete_feedback(name):
+                    if or_rule:
+                        uid=state.db.execute('SELECT numeric_id FROM users WHERE name=?',(name,)).fetchone()[0]
+                        item.update({k:preference(uid,item['recording_mbid'])[k] for k in
+                                     ('is_loved','is_high_frequency','selection_reason','selection_rule','user_recording_listen_count')})
                     writers["feedback"].add(item)
+        if or_rule:
+            for row in state.db.execute('SELECT user_id,data FROM user_preferences ORDER BY user_id,recording_mbid'):
+                if row['user_id'] in qualified:
+                    writers['preferences'].add(json.loads(row['data']))
         for table in ("recordings", "artists"):
             for row in state.db.execute(f"SELECT data FROM {table} WHERE status='done' ORDER BY mbid"):
                 writers[table].add(json.loads(row[0]))
         for writer in writers.values():
             writer.close()
-        manifest = {"created_at_utc": utcnow(), "version": 2,
+        manifest = {"created_at_utc": utcnow(), "version": 3 if or_rule else 2,
                     "input_signature": signature,
                     "scope": "Pinned public full listens snapshot; public profiles and feedback separately timestamped",
                     "source_plan": state.get("plan"), "feedback_source_sha256": state.get("feedback_source_sha256"),
                     "all_source_members_scanned": True, "users_qualified": len(qualified),
                     "listen_quality_counts": dict(totals),
                     "strict_user_rules": (contract if new_mode else "public age/gender/country, >500 complete listens, >60-day retained span, >=2 distinct complete loved recordings"),
-                    'collection_mode': contract['mode'], 'data_contract_version': 2 if pair_scope else 1,
+                    'collection_mode': contract['mode'], 'data_contract_version': 3 if or_rule else 2 if pair_scope else 1,
                     'listen_threshold_scope':contract.get('listen_threshold_scope','user'),
                     "all_mapped_semantics": "Source-mapped candidate listens of profile/love-eligible users, including rows flagged incomplete or conflicting; use listens.jsonl for the strict dataset",
                     "verification_limit": "Spark can contain canonical mapped names; matching metadata is not independent audio verification. Full archive SHA-256 is not claimed for selective range reads.",
@@ -369,6 +473,15 @@ def publish(state, force=False):
                                             'feedback': 'User-supplied feedback MBID resolves; no independent evidence of intended version',
                                             'unmapped': 'Retained in SQLite, excluded from accepted events; no automatic fuzzy guesses',
                                             'release': contract['release_validation']}
+        if or_rule:
+            readme=PREFERENCES_README.encode('utf-8')
+            atomic_bytes(building/'README.md',readme,state.budget)
+            manifest.update(scope='Pinned snapshot histories of feedback-dump-seeded accounts; not all ListenBrainz accounts',
+                            selection_rule='love-or-frequent',activity_history='all-before-item-filter',
+                            flag_documentation='README.md',field_definitions=FLAG_DEFINITIONS,
+                            documentation={'file':'README.md','bytes':len(readme),'sha256':hashlib.sha256(readme).hexdigest()},
+                            preference_semantics='Every mapped loved OR high-frequency recording; zero-listen loves appear in preferences and feedback, never invented listens',
+                            feedback_observation_limit='Only score=1 was requested; null does not mean score=0 or score=-1')
         atomic_json(building / "manifest.json", manifest, state.budget)
         check_manifest(building / "manifest.json", signature)
         os.replace(building, final)

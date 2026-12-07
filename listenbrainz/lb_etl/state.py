@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS candidate_metrics(user_id INTEGER PRIMARY KEY,
  active_days INTEGER NOT NULL, passes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS retained_pairs(user_id INTEGER NOT NULL, recording_mbid TEXT NOT NULL,
  listen_count INTEGER NOT NULL, PRIMARY KEY(user_id,recording_mbid));
+CREATE TABLE IF NOT EXISTS user_preferences(user_id INTEGER NOT NULL,recording_mbid TEXT NOT NULL,
+ data TEXT NOT NULL, PRIMARY KEY(user_id,recording_mbid));
 """
 
 
@@ -121,6 +123,7 @@ class State:
         values.update(collection_mode=contract['mode'], metadata_policy=contract['metadata_policy'],
                       release_validation=contract['release_validation'],
                       listen_threshold_scope=contract.get('listen_threshold_scope','user'))
+        values['selection_rule'] = contract.get('selection_rule','listen-threshold')
         if contract['mode'] == 'interactions':
             values.update(recordings_total=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status!='deferred_history'").fetchone()[0],
                           recordings_checked=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status IN ('done','redirect')").fetchone()[0],

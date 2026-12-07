@@ -251,14 +251,22 @@ def select_metadata_candidates(state):
     state.snapshot('metadata_selection', status='running')
     with state.transaction(16 * MIB):
         state.db.execute('DELETE FROM candidate_metrics')
-        state.db.execute("""INSERT INTO candidate_metrics
+        query = """INSERT INTO candidate_metrics
             SELECT l.user_id,COUNT(*),MIN(l.listened_at),MAX(l.listened_at),
                    COUNT(DISTINCT date(l.listened_at,'unixepoch')),0
             FROM listens l JOIN users u ON u.numeric_id=l.user_id
-            WHERE u.status='eligible' AND l.recording_mbid IS NOT NULL GROUP BY l.user_id""")
+            WHERE u.status='eligible' AND l.recording_mbid IS NOT NULL GROUP BY l.user_id"""
+        if policy.preference_or(contract):
+            # All timestamps establish user activity, including unmapped/rejected
+            # events. Do not discard a love-only item due to a count prefilter.
+            query = query.replace('COUNT(*),MIN','SUM(l.recording_mbid IS NOT NULL),MIN').replace(' AND l.recording_mbid IS NOT NULL GROUP',' GROUP')
+        state.db.execute(query)
         metric = '(last_at-first_at)/86400.0' if contract['activity_metric'] == 'span' else 'active_days'
-        state.db.execute(f'UPDATE candidate_metrics SET passes=(mapped_listens>? AND {metric}>?)',
-                         (contract['min_listens_exclusive'], contract['min_activity_days_exclusive']))
+        if policy.preference_or(contract):
+            state.db.execute(f'UPDATE candidate_metrics SET passes=({metric}>?)',(contract['min_activity_days_exclusive'],))
+        else:
+            state.db.execute(f'UPDATE candidate_metrics SET passes=(mapped_listens>? AND {metric}>?)',
+                             (contract['min_listens_exclusive'], contract['min_activity_days_exclusive']))
         # Every referenced recording is retained if any potentially qualified user
         # listened to it or loved it. No normalized evidence is deleted.
         state.db.execute("""UPDATE recordings SET status='deferred_history'
