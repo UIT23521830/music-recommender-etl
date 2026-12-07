@@ -192,19 +192,24 @@ def profile_basics(http, name, data):
 
 def interaction_basics(http, name, data, contract):
     """Only account identity and activity; never request a MusicBrainz profile."""
-    count, source = http.cached(f"{LB}/user/{quote(name, safe='')}/listen-count")
-    data['sources'].append(source)
-    total = count.get('payload', {}).get('count')
-    if type(total) is not int or total < 0:
-        raise ValueError('Invalid API listen count schema')
-    data['api_listen_count'] = total
-    if policy.preference_or(contract):
+    # OR does not gate on live total count. The pinned history provides the
+    # authoritative activity/count later; older contracts keep their API gate.
+    if not contract.get('include_hates'):
+        count, source = http.cached(f"{LB}/user/{quote(name, safe='')}/listen-count")
+        data['sources'].append(source)
+        total = count.get('payload', {}).get('count')
+        if type(total) is not int or total < 0:
+            raise ValueError('Invalid API listen count schema')
+        data['api_listen_count'] = total
+        if not policy.preference_or(contract) and total <= contract['min_listens_exclusive']:
+            data['reason'] = 'api_listen_count_below_policy'
+            return 'ineligible', None
+    if contract.get('include_hates'):
+        data['api_count_gate_semantics'] = 'Live count request omitted: OR eligibility and activity are evaluated from pinned history'
+    elif policy.preference_or(contract):
         data['api_count_gate_semantics'] = 'Observed only; low listen count cannot reject love-only items'
     elif policy.per_user_recording(contract):
         data['api_count_gate_semantics'] = 'Necessary total-count prefilter only; final threshold is per user and canonical recording after cleaning'
-    if not policy.preference_or(contract) and total <= contract['min_listens_exclusive']:
-        data['reason'] = 'api_listen_count_below_policy'
-        return 'ineligible', None
     identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method='POST')
     account = identity.get('user') or {}
     if (not isinstance(account.get('name'), str) or account['name'].casefold() != name.casefold()
@@ -251,8 +256,20 @@ def modern_profile_basics(http, name, data, contract):
 
 def collect_feedback(state, http, name, numeric, data):
     contract = policy.current(state)
-    for score in contract.get('feedback_scores', [1]):
-        collect_feedback_score(state, http, name, numeric, data, score, modern=bool(contract.get('include_hates')))
+    combined_key = 'feedback_cursor:all:' + name
+    # Never reuse a score-specific offset in an unfiltered endpoint. Finish the
+    # old method for any account that already has committed per-score evidence.
+    separate_started = (state.get('feedback_cursor:' + name) is not None
+                        or state.get('feedback_cursor:-1:' + name) is not None
+                        or state.db.execute('SELECT 1 FROM feedback WHERE name=? LIMIT 1',(name,)).fetchone() is not None)
+    combined = bool(contract.get('include_hates')) and (state.get(combined_key) is not None or not separate_started)
+    if combined:
+        collect_feedback_combined(state, http, name, numeric, data)
+        data['feedback_collection_method'] = 'combined-scores-v1'
+    else:
+        for score in contract.get('feedback_scores', [1]):
+            collect_feedback_score(state, http, name, numeric, data, score, modern=bool(contract.get('include_hates')))
+        data['feedback_collection_method'] = 'separate-score-cursors'
     loved = state.db.execute('SELECT COUNT(DISTINCT recording_mbid) FROM feedback WHERE name=? AND score=1', (name,)).fetchone()[0]
     data['distinct_loved_recordings_with_mbid'] = loved
     data['distinct_positive_feedback_entities'] = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=1', (name,)).fetchone()[0]
@@ -261,6 +278,80 @@ def collect_feedback(state, http, name, numeric, data):
         data['feedback_scores_requested'] = [1,-1]
     data['feedback_pagination_semantics'] = 'Live API with per-page observation times; not an atomic snapshot'
     return loved
+
+
+def store_feedback_rows(state, rows, name, numeric, source, allowed_scores, *, strict=False):
+    """Caller owns the page/cursor transaction; all scores share one validator."""
+    counters = {}
+    if strict:
+        for score, key in ((1,'feedback_loves_stored'),(-1,'feedback_hates_stored')):
+            total = state.get(key)
+            if total is None:
+                total = state.db.execute('SELECT COUNT(*) FROM feedback WHERE score=?',(score,)).fetchone()[0]
+            before = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=?',(name,score)).fetchone()[0]
+            counters[score] = (key,total,before)
+    for item in rows:
+        owner = item.get('user_id')
+        if owner is not None and not ((isinstance(owner,str) and owner.casefold()==name.casefold()) or
+                                      (type(owner) is int and owner==numeric)):
+            raise ValueError('Feedback owner did not match the requested account')
+        score = item.get('score')
+        if strict and (type(score) is not int or score not in allowed_scores):
+            raise ValueError('Feedback score did not match requested love/hate filter')
+        if score not in (1,-1) or score not in allowed_scores:
+            continue  # Neutral observations do not become negative training labels.
+        mid,msid = valid_id(item.get('recording_mbid')),valid_id(item.get('recording_msid'))
+        if not mid and not msid and not strict:
+            continue
+        ident = 'mbid:'+mid if mid else 'msid:'+msid if msid else 'unresolved:'+sha(json.dumps(item,sort_keys=True).encode())
+        if score == -1:
+            ident = '-1:' + ident
+        created = timestamp(item['created'])
+        state.db.execute('''INSERT INTO feedback VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(name,ident) DO UPDATE SET data=excluded.data,created=excluded.created,
+            recording_msid=excluded.recording_msid,recording_mbid=excluded.recording_mbid,score=excluded.score
+            WHERE feedback.created IS NOT excluded.created OR feedback.recording_msid IS NOT excluded.recording_msid
+               OR feedback.recording_mbid IS NOT excluded.recording_mbid OR feedback.score IS NOT excluded.score''',
+            (name,ident,mid,msid,score,created,json.dumps({**item,'source':source},ensure_ascii=False)))
+    for score,(key,total,before) in counters.items():
+        after = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=?',(name,score)).fetchone()[0]
+        state.set(key,total+after-before)
+
+
+def collect_feedback_combined(state,http,name,numeric,data):
+    key = 'feedback_cursor:all:' + name
+    cursor = state.get(key,{'offset':0,'total':None,'sources':[],'page_size':1000})
+    offset,total,sources = cursor['offset'],cursor['total'],cursor['sources']
+    page_size = cursor.get('page_size',1000)
+    if type(offset) is not int or offset<0 or not isinstance(sources,list) or page_size not in (200,1000):
+        raise ValueError('Invalid combined feedback checkpoint')
+    while total is None or offset<total:
+        try:
+            page,source = http.cached(f"{LB}/feedback/user/{quote(name,safe='')}/get-feedback",
+                                     {'count':page_size,'offset':offset,'metadata':'true'})
+        except ValueError as error:
+            if page_size!=1000 or 'Refusing response larger' not in str(error):
+                raise
+            page_size = 200  # Same uncommitted offset; never truncate rich rows.
+            continue
+        rows,new_total,owner = page.get('feedback'),page.get('total_count'),page.get('user_name',name)
+        if (not isinstance(rows,list) or type(new_total) is not int or new_total<0 or
+                not isinstance(owner,str) or owner.casefold()!=name.casefold() or offset+len(rows)>new_total):
+            raise ValueError('Combined feedback schema, owner or pagination mismatch')
+        if total is not None and total!=new_total:
+            raise ValueError('Feedback total changed between pages; checkpoint retained for source review')
+        total = new_total
+        if not rows and offset<total:
+            raise ValueError('Feedback pagination stopped before total_count')
+        with state.transaction(8*MIB):
+            store_feedback_rows(state,rows,name,numeric,source,(1,-1,0),strict=True)
+            offset += len(rows)
+            sources.append(source)
+            state.set(key,{'offset':offset,'total':total,'sources':sources,'page_size':page_size})
+            state.bump_revision()
+        http.prune_cache(128*MIB)
+        state.progress(force=True,feedback_user=name,feedback_score='combined',feedback_items_read=offset,feedback_items_total=total)
+    data['sources'].extend(sources)
 
 
 def collect_feedback_score(state, http, name, numeric, data, score, *, modern=False):
@@ -288,44 +379,11 @@ def collect_feedback_score(state, http, name, numeric, data, score, *, modern=Fa
             raise ValueError("Feedback pagination stopped before total_count")
         sources.append(source)
         with state.transaction(8 * MIB):
-            counter_key = 'feedback_loves_stored' if score == 1 else 'feedback_hates_stored'
-            if modern:
-                stored_before = state.get(counter_key)
-                if stored_before is None:
-                    stored_before = state.db.execute('SELECT COUNT(*) FROM feedback WHERE score=?', (score,)).fetchone()[0]
-                user_before = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=?', (name,score)).fetchone()[0]
-            for item in rows:
-                owner = item.get("user_id")
-                if owner is not None and not ((isinstance(owner, str) and owner.casefold() == name.casefold()) or (type(owner) is int and owner == numeric)):
-                    raise ValueError("Feedback owner did not match the requested account")
-                if modern and (type(item.get('score')) is not int or item['score'] != score):
-                    raise ValueError('Feedback score did not match requested love/hate filter')
-                if item.get("score") != score:
-                    continue
-                mid, msid = valid_id(item.get("recording_mbid")), valid_id(item.get("recording_msid"))
-                if not mid and not msid and not modern:
-                    continue
-                ident = "mbid:" + mid if mid else "msid:" + msid if msid else 'unresolved:' + sha(json.dumps(item, sort_keys=True).encode())
-                if score == -1:
-                    ident = '-1:' + ident
-                created = timestamp(item["created"])
-                # Keep previous evidence and richer raw metadata when the core
-                # fields are unchanged. Replaying legacy rows does not rewrite them.
-                state.db.execute("""INSERT INTO feedback VALUES (?,?,?,?,?,?,?)
-                    ON CONFLICT(name,ident) DO UPDATE SET data=excluded.data,
-                    created=excluded.created,recording_msid=excluded.recording_msid,
-                    recording_mbid=excluded.recording_mbid,score=excluded.score
-                    WHERE feedback.created IS NOT excluded.created
-                       OR feedback.recording_msid IS NOT excluded.recording_msid
-                       OR feedback.recording_mbid IS NOT excluded.recording_mbid
-                       OR feedback.score IS NOT excluded.score""",
-                    (name, ident, mid, msid, score, created, json.dumps({**item, "source": source}, ensure_ascii=False)))
+            store_feedback_rows(state,rows,name,numeric,source,(score,),strict=modern)
             offset += len(rows)
             state.set(key, {"offset": offset, "total": total, "sources": sources})
-            if modern:
-                user_after = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=?', (name,score)).fetchone()[0]
-                state.set(counter_key, stored_before + user_after - user_before)
             state.bump_revision()
+        http.prune_cache(128*MIB)
         state.progress(force=True, feedback_user=name, feedback_score=score, feedback_items_read=offset, feedback_items_total=total)
     data["sources"].extend(sources)
 
@@ -371,6 +429,7 @@ def prepare_profiles(state, http, max_users=None):
             state.db.execute("UPDATE users SET status=?,numeric_id=?,data=? WHERE name=?", (status, numeric, json.dumps(data, ensure_ascii=False), name))
             state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:" + name,))
             state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:-1:" + name,))
+            state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:all:" + name,))
             state.bump_revision()
         http.prune_cache()
         state.snapshot(phase, current_user=name)

@@ -9,7 +9,7 @@ from test_pipeline import Isolated
 
 
 class RetryProgressTests(Isolated):
-    def run_retries(self, *, advancing):
+    def run_retries(self, *, advancing, cooldown=None):
         with self.state.db:
             self.state.set("plan", {"fixture": True})
         now, attempts = [0.0], [0]
@@ -25,7 +25,7 @@ class RetryProgressTests(Isolated):
                     self.state.bump_revision()
             # A refreshed heartbeat/error alone must NOT reset the stall count.
             atomic_json(self.root / "progress.json", {"updated_at_utc": str(attempts[0]),
-                        "last_error": "fixture browser verification", "status": "failed"})
+                        "last_error": "fixture browser verification", "status": "failed",'retry_after_seconds':cooldown})
             return failed
         with ExitStack() as stack:
             stack.enter_context(mock.patch.object(cloud.time, "monotonic", side_effect=lambda: now[0]))
@@ -61,6 +61,12 @@ class RetryProgressTests(Isolated):
         self.assertEqual(events[-1]["stalled_failures"], 12)
         self.assertIsNone(events[-1]["retry_after_seconds"])
         self.assertIn("browser verification", events[-1]["reason"])
+
+    def test_classified_representation_cooldown_is_used_without_resetting_stall_guard(self):
+        code,attempts,elapsed,events=self.run_retries(advancing=False,cooldown=30)
+        self.assertEqual((code,attempts),(2,12))
+        self.assertTrue(all(e['retry_after_seconds']==30 for e in events[:-1]))
+        self.assertLess(elapsed,600)
 
     def test_scan_cursor_is_progress_but_display_updates_are_not(self):
         first = cloud.collection_marker(self.root)

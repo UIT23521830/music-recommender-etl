@@ -62,11 +62,11 @@ class CollectionSpeedTests(Isolated):
         self.addCleanup(http.session.close)
         url = "https://offline-test.invalid/feedback"
         source = {"url": url, "status": 200, "fetched_at_utc": "2026-01-01T00:00:00+00:00"}
-        with mock.patch.object(http, "bytes", side_effect=[(b'<html>Temporary response</html>', source), (b'{"ok":true}', source)]) as fetch:
-            with self.assertRaises(UnexpectedResponse) as caught:
-                http.cached(url)
-            self.assertEqual(pipeline.failure(caught.exception), 2)
-            self.assertEqual(list((self.root / "http-cache").glob("*.json")), [])
+        with mock.patch('lb_etl.io.pause') as wait, mock.patch.object(http, "bytes", side_effect=[(b'<html>Temporary response</html>', source), (b'{"ok":true}', source)]) as fetch:
             self.assertEqual(http.cached(url)[0], {"ok": True})
             self.assertEqual(http.cached(url)[0], {"ok": True})
             self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(wait.call_args.args[0],5)
+            self.assertEqual(http.representation_retries,1)
+            cached=json.loads(next((self.root/'http-cache').glob('*.json')).read_text(encoding='utf-8'))
+            self.assertEqual(cached['data'],{'ok':True})

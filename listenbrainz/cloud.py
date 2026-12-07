@@ -349,6 +349,10 @@ def report_progress(state, store, checkpoint=None, *, event="progress", session_
               'selection_rule':view.get('selection_rule','listen-threshold'),
               'loves_stored':view.get('feedback_loves_stored'),
               'hates_stored':view.get('feedback_hates_stored'),
+              'http_requests_this_process':view.get('http_requests_this_process'),
+              'http_cache_hits_this_process':view.get('http_cache_hits_this_process'),
+              'representation_retries_this_process':view.get('representation_retries_this_process'),
+              'response_diagnostic':view.get('response_diagnostic'),
               "profiles": f"{view.get('users_checked', 0)}/{view.get('users_discovered', 0)}",
               "eligible": view.get("users_profile_eligible", 0),
               'history_candidates': view.get('users_history_candidates'),
@@ -432,16 +436,20 @@ def run_session(state, store, *, hours=None, interval=180, progress_interval=600
                     stalled_failures = 0 if advanced else stalled_failures + 1
                     if marker is not None:
                         last_marker = marker
-                    detail = progress_view(state).get("last_error")
+                    failed_view = progress_view(state)
+                    detail = failed_view.get('last_error')
+                    delay = failed_view.get('retry_after_seconds')
+                    if type(delay) not in (int,float) or not math.isfinite(delay) or delay<30:
+                        delay = 300
                     print(json.dumps({"event": "source_retry", "committed_progress": advanced,
                                       "stalled_failures": stalled_failures, "stalled_limit": 12,
-                                      "retry_after_seconds": 300 if stalled_failures < 12 else None,
+                                      "retry_after_seconds": delay if stalled_failures < 12 else None,
                                       "reason": str(detail)[:2000] if detail else "Temporary source/network error; see progress.json"}, ensure_ascii=False), flush=True)
                     if stalled_failures >= 12:
                         print("Stopping after 12 consecutive failures without committed progress; final checkpoint follows.", flush=True)
                         session_code = 2
                         return 2
-                    next_start = time.monotonic() + 300
+                    next_start = time.monotonic() + delay
                     child = None
                     # Stay in this scheduler: backup/report timers continue
                     # during the source-requested cooldown.

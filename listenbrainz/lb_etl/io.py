@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import stat
 import tempfile
@@ -34,6 +35,25 @@ class SourceChanged(RuntimeError):
 
 class UnexpectedResponse(requests.RequestException):
     """A successful HTTP status did not contain the requested representation."""
+
+    def __init__(self, message, *, diagnostic=None, retry_after_seconds=300):
+        super().__init__(message)
+        self.diagnostic = diagnostic or {}
+        self.retry_after_seconds = retry_after_seconds
+
+
+def representation_diagnostic(body, info):
+    # No raw body/headers/tokens in logs. Classify known verification pages so
+    # they retain a long cooldown instead of rapid representation retries.
+    sample = body[:8192].decode('utf-8', errors='replace')
+    title = re.search(r'<title[^>]*>(.*?)</title>', sample, re.I | re.S)
+    title = re.sub(r'\s+', ' ', title.group(1)).strip()[:120] if title else None
+    challenge = any(marker in sample.casefold() for marker in
+                    ('verifying your browser','verify you are human','just a moment',
+                     'captcha','cf-chl-','challenge-platform','access denied','attention required'))
+    return {'url': info.get('url'), 'status': info.get('status'), 'bytes': len(body),
+            'sha256': sha(body), 'content_type': info.get('content_type'), 'page_title': title,
+            'response_class': 'verification_or_denial' if challenge else 'invalid_representation'}
 
 
 def utcnow():
@@ -188,7 +208,10 @@ def fetch_bytes(session, url, params=None, *, method="GET", max_bytes=4_000_000,
                 body = b"".join(chunks)
                 if expected_length is not None and len(body) != expected_length:
                     raise requests.ConnectionError(f"Truncated response: expected {expected_length}, got {len(body)}")
-                info.update(bytes=len(body), sha256=sha(body), etag=response.headers.get("ETag"), last_modified=response.headers.get("Last-Modified"))
+                info.update(bytes=len(body), sha256=sha(body), etag=response.headers.get("ETag"), last_modified=response.headers.get("Last-Modified"),
+                            content_type=response.headers.get('Content-Type'))
+                if any(k in response.headers for k in ('Retry-After','X-RateLimit-Reset-In')):
+                    info['retry_after_seconds'] = retry_delay(response.headers, attempt)
                 if heartbeat:
                     heartbeat(wait_seconds=0, wait_reason=None)
                 return body, info
@@ -212,14 +235,24 @@ class Http:
         self.last_call = {}
         self.audit = []
         self.network_bytes = 0
+        self.network_requests = self.cache_hits = self.representation_retries = 0
+
+    def metrics(self):
+        return {'http_requests_this_process':self.network_requests,
+                'http_cache_hits_this_process':self.cache_hits,
+                'representation_retries_this_process':self.representation_retries}
 
     def bytes(self, url, params=None, **kwargs):
         self.budget.check()
-        body, info = fetch_bytes(self.session, url, params, last_call=self.last_call,
-                                 heartbeat=self.heartbeat, audit=self.audit, **kwargs)
+        before = len(self.audit)
+        try:
+            body, info = fetch_bytes(self.session, url, params, last_call=self.last_call,
+                                     heartbeat=self.heartbeat, audit=self.audit, **kwargs)
+        finally:
+            self.network_requests += len(self.audit) - before
+            if len(self.audit) > 100:
+                self.audit[:] = self.audit[-100:]
         self.network_bytes += len(body)
-        if len(self.audit) > 100:
-            self.audit[:] = self.audit[-100:]
         return body, info
 
     def cached(self, url, params=None, *, method="GET", text=False, max_bytes=4_000_000):
@@ -231,19 +264,36 @@ class Http:
                 entry = json.loads(cache.read_text(encoding="utf-8"))
                 if entry["url"] != prepared or "data" not in entry:
                     raise ValueError("Cache identity/schema mismatch")
+                self.cache_hits += 1
                 return entry["data"], entry["source"]
             except (ValueError, KeyError, TypeError):
                 # A broken cache is derivative; remove this exact key and re-fetch.
                 cache.unlink()
-        body, info = self.bytes(url, params, method=method, max_bytes=max_bytes)
-        try:
-            data = body.decode("utf-8") if text else json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise UnexpectedResponse(
-                f"Expected {'UTF-8 text' if text else 'JSON'} from {prepared}; "
-                f"received an undecodable response ({len(body)} bytes). "
-                "Response was not cached; retry after a cooldown."
-            ) from error
+        for attempt in range(3):
+            body, info = self.bytes(url, params, method=method, max_bytes=max_bytes)
+            try:
+                data = body.decode('utf-8') if text else json.loads(body)
+                break
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                diagnostic = representation_diagnostic(body,info)
+                challenge = diagnostic['response_class']=='verification_or_denial'
+                requested_wait = info.get('retry_after_seconds') or 0
+                if not challenge and attempt<2 and requested_wait<30:
+                    delay = max((5,15)[attempt], requested_wait)
+                    self.representation_retries += 1
+                    if self.heartbeat:
+                        self.heartbeat(wait_seconds=delay,wait_reason='Invalid JSON; retrying this request only',
+                                       response_diagnostic=diagnostic,**self.metrics())
+                    pause(delay,self.heartbeat)
+                    continue
+                raise UnexpectedResponse(
+                    f"Expected {'UTF-8 text' if text else 'JSON'} from {prepared}; "
+                    f"received an undecodable response ({len(body)} bytes); "
+                    f"class={diagnostic['response_class']}; title={diagnostic['page_title']!r}. "
+                    'Response was not cached; committed state is preserved.',
+                    diagnostic=diagnostic, retry_after_seconds=max(requested_wait,300 if challenge else 30)) from error
+        if self.heartbeat:
+            self.heartbeat(wait_seconds=0,wait_reason=None,response_diagnostic=None,**self.metrics())
         atomic_json(cache, {"url": prepared, "source": info, "data": data}, self.budget)
         return data, info
 

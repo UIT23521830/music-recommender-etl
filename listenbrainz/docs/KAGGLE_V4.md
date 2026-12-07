@@ -1,6 +1,10 @@
 # Kaggle mới: khởi tạo lần đầu và tiếp tục cùng notebook
 
-Code 2.4.0, policy v4. Không cần key broker hoặc token Kaggle/ListenBrainz để đọc các nguồn công khai.
+Code 2.4.1, policy v4. Không cần key broker hoặc token Kaggle/ListenBrainz để đọc các nguồn công khai.
+
+[Tối ưu request và chạy tiếp checkpoint 2.4.0](API_OPTIMIZATION.md): bỏ live listen-count không cần
+thiết ở v4, gộp love/hate vào một vòng phân trang cho user mới, retry JSON lỗi có giới hạn tại request.
+User đang có cursor cũ tiếp tục nguyên phương pháp; không đổi policy hoặc reset phần đã commit.
 
 ## Chọn đúng một bản
 
@@ -86,8 +90,9 @@ Khi complete, xem `results/<signature>/` và README trong bộ xuất:
 Hate có thể có count=0; không tạo lượt nghe giả. `also_in_positive_preferences` báo cặp xuất
 hiện cả hai nhánh ở các mốc quan sát riêng. Không tự coi hate ghi sau là cảm xúc ở lượt nghe cũ.
 
-Love lấy 1.000 mục/trang gọn; hate lấy 200 mục/trang có metadata nguồn để bảng audit còn tên
-bài/nghệ sĩ nếu mã MusicBrainz đã mất. Tên từ ListenBrainz không tự xác nhận một MBID thay thế.
+User mới lấy chung love/hate, tối đa 1.000 mục/trang có metadata; tự giảm còn 200 ở cùng offset
+nếu phản hồi quá lớn. User dở từ 2.4.0 tiếp tục cursor love/hate riêng. Tên từ ListenBrainz
+không tự xác nhận một MBID thay thế khi mã đã mất.
 
 ## Checkpoint cũ và kiểm thử
 

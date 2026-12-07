@@ -1,6 +1,8 @@
 # Music Recommender ETL
 
-**Bản hiện tại — 2.4.0:** thu love (`score=1`), bài được chính user nghe >500 lần và hate (`score=-1`) có nhãn riêng. Khoảng hoạt động >60 ngày tính từ toàn bộ lịch sử snapshot trước lọc. Có đúng hai chế độ chạy mới: có hoặc không có nhân khẩu học. Một notebook dùng được cho cả lần đầu chưa có checkpoint và các lần sau có private Input.
+**Bản hiện tại — 2.4.1:** thu love (`score=1`), bài được chính user nghe >500 lần và hate (`score=-1`) có nhãn riêng. Khoảng hoạt động >60 ngày tính từ toàn bộ lịch sử snapshot trước lọc. Có đúng hai chế độ chạy mới: có hoặc không có nhân khẩu học. Một notebook dùng được cho cả lần đầu chưa có checkpoint và các lần sau có private Input.
+
+**Tối ưu 2.4.1:** user mới dùng identity + feedback chung thay cho count + identity + love + hate; retry JSON lỗi có giới hạn tại request. Giữ nguyên policy/checkpoint v4 và cursor dở của 2.4.0. [Phép đo, giới hạn và cách nâng cấp](listenbrainz/docs/API_OPTIMIZATION.md).
 
 [![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
@@ -87,7 +89,7 @@ Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. L�
 
 ## Hiệu năng
 
-Bản không nhân khẩu học bỏ toàn bộ HTML hồ sơ MusicBrainz. Bản có nhân khẩu học kiểm tra trường công khai trước khi thu lịch sử. Love lấy 1.000 mục/trang; hate lấy 200 mục/trang có tên nguồn, có cursor riêng cho từng score và giao dịch; số love/hate tiến độ cập nhật theo batch thay vì đếm lại toàn bảng. Kiểm tra dung lượng dùng directory-entry metadata; quét lịch sử lọc user trong Arrow trước khi tạo đối tượng Python và ghi SQLite theo lô. Điều kiện dữ liệu, provenance, chống trùng và hạn mức ổ đĩa vẫn giữ nguyên. Có benchmark offline chạy lại được và đối chiếu một member dump thật với thuật toán cũ. Xem [phép đo và giới hạn](listenbrainz/docs/PERFORMANCE.md).
+Bản không nhân khẩu học bỏ toàn bộ HTML hồ sơ MusicBrainz. Bản có nhân khẩu học kiểm tra trường công khai trước khi thu lịch sử. User v4 mới lấy chung love/hate tối đa 1.000 mục/trang có metadata; tài khoản dở dùng cursor riêng cũ; số love/hate tiến độ cập nhật theo batch thay vì đếm lại toàn bảng. Kiểm tra dung lượng dùng directory-entry metadata; quét lịch sử lọc user trong Arrow trước khi tạo đối tượng Python và ghi SQLite theo lô. Điều kiện dữ liệu, provenance, chống trùng và hạn mức ổ đĩa vẫn giữ nguyên. Có benchmark offline chạy lại được và đối chiếu một member dump thật với thuật toán cũ. Xem [phép đo và giới hạn](listenbrainz/docs/PERFORMANCE.md).
 
 ## Điều kiện và đầu ra
 

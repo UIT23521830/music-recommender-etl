@@ -178,6 +178,7 @@ class LocalHttpIntegrationTests(Isolated):
             archive.addfile(member, BytesIO(json_lines))
         feedback = zstandard.ZstdCompressor().compress(output.getvalue())
         counts = {}
+        include_hates = self.INCLUDE_HATES
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -212,6 +213,9 @@ class LocalHttpIntegrationTests(Isolated):
                         body = {'total_count':1,'feedback':[{'user_id':'fixture-user','recording_mbid':SONG2,'recording_msid':MSID,'score':-1,'created':1_600_000_000}]}
                     else:
                         body = {"total_count": 2, "feedback": [{"user_id": "fixture-user", "recording_mbid": mid, "recording_msid": MSID, "score": 1, "created": 1_500_000_000} for mid in (SONG1, SONG2)]}
+                        if include_hates and 'score=' not in self.path:
+                            body['feedback'].append({'user_id':'fixture-user','recording_mbid':SONG2,'recording_msid':MSID,'score':-1,'created':1_600_000_000})
+                            body['total_count'] = 3
                 elif "/recording/" in path:
                     mid = path.split("/")[-1]
                     if mid == SONG2 and counts[path] == 1:

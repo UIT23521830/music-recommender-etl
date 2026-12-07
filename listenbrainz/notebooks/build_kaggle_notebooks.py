@@ -14,10 +14,11 @@ def notebook(with_demographics):
     label = 'có nhân khẩu học' if with_demographics else 'không nhân khẩu học'
     intro = f'''# Music Recommender ETL — Kaggle {label}
 
-Phiên bản 2.4 / policy v4: cùng một luồng love (`score=1`), bài được chính user nghe >500 lần,
+Phiên bản 2.4.1 / policy v4: cùng một luồng love (`score=1`), bài được chính user nghe >500 lần,
 và hate (`score=-1`) có nhãn riêng, nối metadata bài và nghệ sĩ MusicBrainz.
 Khoảng hoạt động user >60 ngày tính từ toàn lịch sử trước khi lọc bài. Không yêu cầu >=2 love.
 Hai notebook chỉ khác yêu cầu tuổi, giới tính, quốc gia công khai của user.
+Code tối ưu vẫn chạy tiếp checkpoint 2.4.0: user mới gộp request love/hate, user dở giữ cursor cũ.
 
 **Lần đầu:** giữ `FIRST_RUN=True`, không cần checkpoint/Input. Chọn CPU, bật Internet,
 giữ Notebook Private rồi **Save Version → Save & Run All**.
@@ -78,6 +79,8 @@ print('Output:', STORE.parent)
 Trong Logs có phase, profiles, eligible, loves_stored, hates_stored, listens, scan_percent,
 recordings/artists và last_saved_at_utc. scan_percent chỉ đo bước quét lịch sử, không phải
 % toàn bộ pipeline. eligible là sơ bộ, qualified chỉ có sau làm sạch/mapping.
+http_requests_this_process, http_cache_hits_this_process và representation_retries_this_process
+đo hoạt động của child hiện tại; response_diagnostic giúp phân loại lỗi JSON/trang xác minh.
 
 Đợi version lưu xong → Output → thư mục `music-...-v4`:
 - `KAGGLE_SESSION.json`: dataset_complete và lỗi nếu có. Exit 0 sau 10 giờ chưa có nghĩa toàn bộ xong.

@@ -31,7 +31,7 @@ LOG = logging.getLogger("listenbrainz.etl")
 def ensure_plan(state, http, args):
     plan = state.get("plan")
     if plan:
-        if plan.get("pipeline_version") not in ('2.0.0','2.1.0','2.2.0','2.3.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
+        if plan.get("pipeline_version") not in ('2.0.0','2.1.0','2.2.0','2.3.0','2.4.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
             raise ValueError("State belongs to a different pipeline version/batch policy; use a new state directory")
         for flag, key in (("listens_url", "listens"), ("feedback_url", "feedback")):
             if getattr(args, flag, None) and getattr(args, flag) != plan["sources"][key]["url"]:
@@ -158,7 +158,9 @@ def failure(error, state=None):
     LOG.error("%s: %s. Committed state is preserved. Exit=%s", type(error).__name__, error, code)
     if state:
         try:
-            state.progress(force=True, status=status, last_error=f"{type(error).__name__}: {error}")
+            state.progress(force=True, status=status, last_error=f"{type(error).__name__}: {error}",
+                           retry_after_seconds=getattr(error,'retry_after_seconds',None),
+                           response_diagnostic=getattr(error,'diagnostic',None))
         except (OSError, CapacityError):
             pass
     return code
@@ -252,7 +254,8 @@ def main(argv=None):
                     elif args.command == "probe":
                         probe(state, http, plan)
                     else:
-                        state.progress(force=True, status="running", last_error=None, wait_reason=None, wait_seconds=0)
+                        state.progress(force=True, status="running", last_error=None, wait_reason=None, wait_seconds=0,
+                                       retry_after_seconds=None,response_diagnostic=None)
                         LOG.info("Run/resume state=%s, pinned=%s", args.state, plan["sources"]["listens"]["url"])
                         run(state, http, plan, args)
                 return 0

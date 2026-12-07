@@ -43,6 +43,9 @@ class LoveHatePolicyTests(Isolated):
 
     def test_hate_failure_resumes_its_cursor_without_repeating_love_or_duplicates(self):
         self.configure()
+        # A v2.4.0 account already using score-specific cursors keeps that method.
+        with self.state.db:
+            self.state.set('feedback_cursor:fixture-user',{'offset':0,'total':None,'sources':[]})
         http = mock.Mock()
         http.cached.side_effect = [({'total_count':1,'feedback':[feedback()]},SOURCE),
                                    ({'total_count':2,'feedback':[feedback(score=-1)]},SOURCE),
@@ -102,6 +105,7 @@ class LoveHatePolicyTests(Isolated):
                 self.assertEqual((status,numeric),('eligible',2))
                 self.assertEqual(data['demographics_requested'],mode=='demographic')
                 self.assertEqual(any('musicbrainz.org/user/' in u for u in calls),mode=='demographic')
+                self.assertFalse(any(u.endswith('/listen-count') for u in calls))
 
     def dataset(self, mode='interactions'):
         fixtures.ExportTests.fixture_dataset(self)
