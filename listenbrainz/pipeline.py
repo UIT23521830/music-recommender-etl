@@ -21,6 +21,7 @@ from lb_etl.metadata import enrich
 from lb_etl.profiles import prepare_profiles, seed_users
 from lb_etl.scan import BATCH_SIZE, EXPECTED_COLUMNS, scan
 from lb_etl.state import State
+from lb_etl import policy
 
 
 ROOT = Path(__file__).resolve().parent
@@ -30,12 +31,14 @@ LOG = logging.getLogger("listenbrainz.etl")
 def ensure_plan(state, http, args):
     plan = state.get("plan")
     if plan:
-        if plan.get("pipeline_version") != __version__ or plan.get("batch_size") != BATCH_SIZE:
+        if plan.get("pipeline_version") not in ('2.0.0', __version__) or plan.get("batch_size") != BATCH_SIZE:
             raise ValueError("State belongs to a different pipeline version/batch policy; use a new state directory")
         for flag, key in (("listens_url", "listens"), ("feedback_url", "feedback")):
             if getattr(args, flag, None) and getattr(args, flag) != plan["sources"][key]["url"]:
                 raise SourceChanged("Cannot change sources in an existing state directory")
+        policy.requested(args, policy.current(state))
         return plan
+    contract = policy.requested(args)
     if getattr(args, "listens_url", None) and getattr(args, "feedback_url", None):
         sources = {"listens": pin(http, args.listens_url), "feedback": pin(http, args.feedback_url)}
     elif getattr(args, "listens_url", None) or getattr(args, "feedback_url", None):
@@ -44,9 +47,16 @@ def ensure_plan(state, http, args):
         sources = latest(http)
     plan = {"pipeline_version": __version__, "created_at_utc": utcnow(), "batch_size": BATCH_SIZE,
             "sources": sources, "release_checks": getattr(args, "release_checks", 10),
-            "wikidata": not getattr(args, "no_wikidata", False),
-            "scope": "One pinned public full listens snapshot; separately timestamped public feedback/profile observations",
-            "strict_rules": {"complete_listens_gt": 500, "retained_history_span_days_gt": 60, "distinct_complete_loves_gte": 2, "public_age_gender_country_required": True}}
+            "wikidata": (not args.no_wikidata if getattr(args, 'no_wikidata', None) is not None
+                         else contract['mode'] == 'demographic'),
+            "scope": ('One pinned full listens snapshot of positive-feedback-seeded accounts; no demographic profile requests'
+                      if contract['mode'] == 'interactions' else
+                      "One pinned public full listens snapshot; separately timestamped public feedback/profile observations"),
+            "policy": contract,
+            "strict_rules": {"retained_listens_gt": contract['min_listens_exclusive'],
+                             "retained_activity_days_gt": contract['min_activity_days_exclusive'],
+                             "distinct_retained_loves_gte": contract['min_distinct_loves_inclusive'],
+                             "public_age_gender_country_required": contract['mode'] == 'demographic'}}
     with state.transaction():
         state.set("plan", plan)
     atomic_json(state.root / "source-plan.json", plan, state.budget)
@@ -157,7 +167,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     commands = {name: sub.add_parser(name) for name in ("init", "run", "probe", "status", "check", "export")}
     for name, command in commands.items():
-        command.add_argument("--state", type=Path, default=ROOT / "state")
+        command.add_argument("--state", type=Path)
         if name not in ("status", "check"):
             command.add_argument("--max-state-gib", type=float, default=4)
             command.add_argument("--min-free-gib", type=float, default=5)
@@ -165,8 +175,19 @@ def main(argv=None):
     for name in ("init", "run", "probe"):
         commands[name].add_argument("--listens-url")
         commands[name].add_argument("--feedback-url")
+    for name in ('init', 'run', 'probe', 'export'):
+        command = commands[name]
+        command.add_argument('--mode', choices=policy.MODES, help='Omit to resume the existing policy; new default is legacy demographic')
+        command.add_argument('--metadata-policy', choices=('available', 'complete'))
+        command.add_argument('--release-validation', choices=('recording', 'tracklist'))
+        command.add_argument('--min-listens', type=int, help='Retained listen count must be strictly greater than this value (default 500)')
+        command.add_argument('--min-span-days', type=float, help='Activity value must be strictly greater than this value (default 60)')
+        command.add_argument('--min-loves', type=int, help='Minimum distinct positive feedback recordings (default 2)')
+        command.add_argument('--activity-metric', choices=('span', 'active-days'))
     commands["init"].add_argument("--release-checks", type=int, default=10)
-    commands["init"].add_argument("--no-wikidata", action="store_true")
+    wd = commands['init'].add_mutually_exclusive_group()
+    wd.add_argument('--no-wikidata', action='store_true', default=None)
+    wd.add_argument('--wikidata', dest='no_wikidata', action='store_false')
     commands["run"].add_argument("--max-feedback-mib", type=int, default=256)
     commands["run"].add_argument("--max-row-group-mib", type=int, default=512)
     for flag in ("max-seed-lines", "max-profiles", "max-batches", "max-members", "max-metadata-items"):
@@ -175,6 +196,9 @@ def main(argv=None):
     commands["status"].add_argument("--interval", type=int, default=180)
     commands["export"].add_argument("--rebuild", action="store_true")
     args = parser.parse_args(argv)
+    # Explicit new mode gets an independent default; old invocations keep state/.
+    if args.state is None:
+        args.state = ROOT / ('state-interactions' if getattr(args, 'mode', None) == 'interactions' else 'state')
     args.state = args.state.resolve()
     if any(getattr(args, key, 1) <= 0 for key in ("max_state_gib", "min_free_gib", "max_db_gib", "interval", "release_checks", "max_feedback_mib", "max_row_group_mib")):
         parser.error("Size, interval and lookup limits must be positive")
@@ -208,6 +232,7 @@ def main(argv=None):
             http = Http(args.state, budget, state.progress)
             try:
                 if args.command == "export":
+                    policy.requested(args, policy.current(state))
                     publish(state, args.rebuild)
                 else:
                     plan = ensure_plan(state, http, args)
