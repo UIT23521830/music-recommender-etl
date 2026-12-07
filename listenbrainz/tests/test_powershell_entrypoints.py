@@ -35,6 +35,11 @@ class PowerShellEntrypointTests(TestCase):
             self.assertEqual(argv[:2], ["run", "--state"])
             self.assertEqual(len(argv), 3)
             self.assertEqual(Path(argv[2]).resolve(), (scripts / "state").resolve())
+            new_run = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / "run.ps1"), '-Mode', 'interactions'], cwd=caller, capture_output=True, timeout=20, creationflags=flags)
+            self.assertEqual(new_run.returncode, 0, new_run.stderr.decode(errors='replace'))
+            new_argv = json.loads((scripts/'pipeline.argv.json').read_text(encoding='utf-8'))
+            self.assertEqual(Path(new_argv[2]).resolve(), (scripts/'state-interactions').resolve())
+            self.assertEqual(new_argv[-2:], ['--mode', 'interactions'])
             state = scripts / "state"
             state.mkdir()
             (state / "progress.json").write_text(json.dumps({"updated_at_utc": datetime.now(timezone.utc).isoformat(), "status": "complete", "phase": "complete", "published_manifest": "synthetic-entrypoint-fixture"}), encoding="utf-8")

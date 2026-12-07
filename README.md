@@ -4,6 +4,17 @@
 
 Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
 
+## Hai chế độ và bản chạy mới
+
+- **`interactions`:** không đọc/lọc tuổi, giới tính, quốc gia người nghe. Mặc định giữ >500 lượt nghe đã mapping, khoảng đầu–cuối >60 ngày, ít nhất 2 recording love khác nhau; thu mọi field và giữ trạng thái thiếu metadata. Có tùy chọn `complete` nếu chỉ nhận bản ghi đầy đủ.
+- **`demographic`:** giữ bộ lọc complete-case, notebook và checkpoint cũ. State không có policy vẫn dùng chế độ cũ. Hai chế độ không dùng chung cursor; đổi chế độ/ngưỡng trên checkpoint sẽ bị từ chối.
+
+**Kaggle lần đầu:** [notebook start interactions](listenbrainz/notebooks/listenbrainz_interactions_kaggle_start.ipynb), CPU + Internet + Private → Save & Run All. **Các lần sau:** [notebook resume interactions](listenbrainz/notebooks/listenbrainz_interactions_kaggle.ipynb), Add Input là Output mới nhất đã lưu thành công. **Colab:** [mở interactions trong Colab](https://colab.research.google.com/github/UIT23521830/music-recommender-etl/blob/main/listenbrainz/notebooks/listenbrainz_interactions_colab.ipynb), tự lưu vào Drive riêng.
+
+[Thiết kế và hướng dẫn](listenbrainz/docs/INTERACTIONS.md) · [Hợp đồng các trường và mapping](listenbrainz/docs/DATA_CONTRACT.md). Local mới: `listenbrainz-etl run --mode interactions`; theo dõi `watch.ps1 -Mode interactions -IntervalSeconds 600`. Không tự khởi chạy quét lớn khi push. Backup khoảng 3 phút, log 10 phút; trần dung lượng vẫn áp dụng, không bảo đảm toàn nguồn vừa trong SQLite 2 GiB.
+
+Các mục notebook và quy tắc complete-case cũ bên dưới vẫn dành cho nhánh `demographic`.
+
 ## Cấu trúc
 
 ```text
@@ -13,6 +24,7 @@ listenbrainz/
   cloud.py             # Điều phối phiên và backup/restore
   colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   kaggle_ui.py         # Khôi phục Input và đóng gói Output cho batch Kaggle
+  interactions_ui.py   # Start/resume bộ không nhân khẩu học, kiểm tra policy
   lb_etl/              # I/O, state, profiles, scan, metadata, export
   configs/             # Cấu hình mẫu, không chứa key
   notebooks/           # Notebook Colab và Kaggle

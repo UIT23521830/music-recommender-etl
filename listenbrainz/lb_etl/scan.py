@@ -2,6 +2,7 @@
 
 from bisect import bisect_left
 import json
+import time
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -10,6 +11,7 @@ import pyarrow.parquet as pq
 from .dump import RangeFile, next_member
 from .io import MIB, sha
 from .profiles import timestamp, valid_id
+from .policy import interactions
 
 
 BATCH_SIZE = 2000  # Frozen into the plan; changing it requires a new state.
@@ -95,6 +97,7 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
     sorted_ids = sorted(users)
     user_ids = pa.array(sorted_ids, type=pa.int64())
     state.snapshot("listens", status="running", source_url=source["url"], archive_bytes=source["bytes"])
+    new_mode, last_stats = interactions(state), time.monotonic()
     with state.transaction(8 * MIB):
         state.db.execute("INSERT OR IGNORE INTO recordings(mbid) SELECT DISTINCT recording_mbid FROM feedback JOIN users USING(name) WHERE users.status='eligible' AND recording_mbid IS NOT NULL")
     cursor = state.get("scan_cursor", {"tar_offset": 0, "group": 0, "batch": 0})
@@ -140,9 +143,14 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
                         commit_batch(state, member, group, batch_no, rows, users, cursor,
                                      source_rows=batch.num_rows, row_offsets=offsets)
                         batches += 1
-                        state.snapshot("listens", current_member=member["name"], current_row_group=group,
-                                       row_groups_total=parquet.metadata.num_row_groups, current_batch=batch_no,
-                                       network_bytes_this_run=http.network_bytes)
+                        fields = {'current_member': member['name'], 'current_row_group': group,
+                                  'row_groups_total': parquet.metadata.num_row_groups, 'current_batch': batch_no,
+                                  'network_bytes_this_run': http.network_bytes}
+                        if new_mode and time.monotonic() - last_stats < 10:
+                            state.progress(listens_stored=state.get('listens_stored_count', 0), **fields)
+                        else:
+                            state.snapshot('listens', **fields)
+                            last_stats = time.monotonic()
                         if max_batches and batches >= max_batches:
                             state.snapshot("listens", status="bounded_stop")
                             return False

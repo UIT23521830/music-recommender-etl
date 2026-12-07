@@ -161,6 +161,8 @@ class PublicationReviewTests(Isolated):
 
 
 class LocalHttpIntegrationTests(Isolated):
+    MODE = None
+
     def test_complete_pipeline_over_http_resume_retry_and_no_repeat(self):
         self.state.close()
         self.state = None
@@ -240,6 +242,8 @@ class LocalHttpIntegrationTests(Isolated):
             return original_send(adapter, request, *args, **kwargs)
 
         args = ["run", "--state", str(self.root), "--listens-url", base + "/listens.tar", "--feedback-url", base + "/feedback.tar.zst"]
+        if self.MODE:
+            args += ['--mode', self.MODE]
         try:
             with mock.patch.object(requests.adapters.HTTPAdapter, "send", new=local_send), mock.patch("lb_etl.io.pause"):
                 self.assertEqual(pipeline.main(args + ["--max-batches", "1"]), 0)
@@ -255,7 +259,14 @@ class LocalHttpIntegrationTests(Isolated):
                 self.assertEqual(before, counts)
                 self.assertEqual(len(list((self.root / "exports").iterdir())), 1)
                 self.assertFalse((self.root / "feedback-source.tar.zst").exists())
+                if self.MODE == 'interactions':
+                    self.assertFalse(any('/musicbrainz.org/user/' in p or '/area/' in p or '/release/' in p for p in counts))
+                    self.assertEqual(result['collection_mode'], 'interactions')
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+class InteractionHttpIntegrationTests(LocalHttpIntegrationTests):
+    MODE = 'interactions'

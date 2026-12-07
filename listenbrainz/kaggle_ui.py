@@ -120,7 +120,7 @@ def _stage_expanded(raw, item, staged):
     atomic_json(staged / (normalized["id"] + ".json"), normalized)
 
 
-def prepare_store(state, store, inputs):
+def prepare_store(state, store, inputs, *, expected_policy=None):
     """Select the globally newest valid input; never overwrite an active database."""
     state, store = Path(state).resolve(), Path(store).resolve()
     if state == store or store.is_relative_to(state) or state.is_relative_to(store):
@@ -147,7 +147,10 @@ def prepare_store(state, store, inputs):
                     cloud.check_space(staged, item["bytes"] + MIB)
                     for name in (item["file"], item["id"] + ".json"):
                         shutil.copyfile(source / name, staged / name)
-                restored = cloud.restore(staged, state, require_plan=True)
+                restore_options = {'require_plan': True}
+                if expected_policy is not None:
+                    restore_options['expected_policy'] = expected_policy
+                restored = cloud.restore(staged, state, **restore_options)
                 selected = item if kind == "expanded" else restored
             break
         except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):

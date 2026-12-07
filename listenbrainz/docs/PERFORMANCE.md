@@ -1,5 +1,11 @@
 # Tối ưu thời gian thu thập
 
+## Chế độ interactions mới
+
+Bỏ gọi hồ sơ người nghe và giải quyết country; lọc theo lịch sử trước khi xếp hàng metadata; nối MSID duy nhất trong cùng tài khoản khi có bằng chứng; mặc định lấy quan hệ release từ recording lookup để tránh tải tracklist riêng; tắt Wikidata mặc định. Khi scan vẫn commit mỗi batch, nhưng tổng hợp thống kê tiến độ nặng tối đa khoảng 10 giây/lần. Nhịp MusicBrainz vẫn tối thiểu 1,2 giây/host, không tăng tốc bằng cách vượt giới hạn nguồn. Xem [thiết kế và giới hạn](INTERACTIONS.md).
+
+Các phép đo và quy tắc profile-first dưới đây thuộc chế độ demographic cũ; không dùng để hứa thời gian hoàn thành của chế độ mới có tập ứng viên rộng hơn.
+
 ## Những thay đổi giữ nguyên điều kiện dữ liệu
 
 - Xét tuổi/giới tính/vị trí công khai trước; chỉ gọi listen-count, numeric identity và love khi hồ sơ có đủ trường. Bộ lọc vẫn là phép AND của các điều kiện cũ.

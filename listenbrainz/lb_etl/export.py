@@ -12,6 +12,7 @@ import re
 
 from .io import MIB, atomic_json, utcnow
 from .metadata import match_listen
+from . import policy
 
 
 TABLES = ("users", "users-all-candidates", "listens", "listens-all-mapped", "feedback", "recordings", "artists")
@@ -134,6 +135,10 @@ def recover_attempt(state, signature):
 def publish(state, force=False):
     if not state.get("scan_done") or not state.get("metadata_done") or not state.get("profiles_done"):
         raise ValueError("Full scan and metadata tasks must finish before publishing a final dataset")
+    contract = policy.current(state)
+    new_mode = contract['mode'] == 'interactions'
+    available = new_mode and contract['metadata_policy'] == 'available'
+    accepted = 'mapped' if available else 'complete'
     signature = state.input_signature()
     recovered = recover_attempt(state, signature)
     if recovered is not None:
@@ -157,24 +162,37 @@ def publish(state, force=False):
 
     @lru_cache(maxsize=512)
     def get_record(mid):
-        row = state.db.execute("SELECT data FROM recordings WHERE mbid=? AND status='done'", (mid,)).fetchone()
-        return json.loads(row[0]) if row else {}
+        row = state.db.execute("SELECT data,status FROM recordings WHERE mbid=?", (mid,)).fetchone()
+        if row and row['status'] == 'done':
+            return json.loads(row['data'])
+        return {'lookup_status': 'deferred_history'} if row and row['status'] == 'deferred_history' else {}
 
     def complete_record(rec):
         return rec.get("metadata_complete") and bool(rec.get("artist_mbids")) and all(get_artist(a).get("core_complete") for a in rec["artist_mbids"])
+
+    def linked_record(rec):
+        # Optional descriptors do not gate a valid entity join. Every credited
+        # artist must resolve, so accepted events cannot point to absent artists.
+        return (all(rec.get(k) for k in ('recording_mbid', 'title', 'artist_credit', 'artist_mbids'))
+                and all(get_artist(mid).get('name') for mid in rec['artist_mbids']))
 
     def quality(listen):
         mid = listen.get("recording_mbid")
         if not mid:
             return "unmapped"
         rec = get_record(mid)
+        if rec.get('lookup_status') == 'deferred_history':
+            return 'metadata_deferred_history'
         if not rec or rec.get("lookup_status") == "not_found":
             return "recording_not_found"
         if not match_listen(listen, rec):
             return "mapping_metadata_conflict"
-        fields = ("user_id", "recording_mbid", "recording_msid", "listened_at", "track_name", "artist_name", "release_name")
+        fields = (("user_id", "recording_mbid", "listened_at", "track_name", "artist_name") if available else
+                  ("user_id", "recording_mbid", "recording_msid", "listened_at", "track_name", "artist_name", "release_name"))
         if any(listen.get(f) is None or listen.get(f) == "" for f in fields):
             return "listen_field_missing"
+        if available:
+            return 'mapped' if linked_record(rec) else 'artist_or_recording_core_missing'
         return "complete" if complete_record(rec) else "metadata_incomplete"
 
     def complete_feedback(name):
@@ -184,15 +202,23 @@ def publish(state, force=False):
             if mid == selected:
                 continue
             rec = get_record(mid)
-            if mid and row["recording_msid"] and row["created"] is not None and complete_record(rec):
+            if (mid and (available or row["recording_msid"]) and row["created"] is not None
+                    and (linked_record(rec) if available else complete_record(rec))):
                 selected = mid
-                yield {"user_id": name, "recording_mbid": mid, "recording_msid": row["recording_msid"],
-                       "score": 1, "created": row["created"], "source": json.loads(row["data"])["source"]}
+                item = {"user_id": name, "recording_mbid": mid, "recording_msid": row["recording_msid"],
+                        "score": 1, "created": row["created"], "source": json.loads(row["data"])["source"]}
+                if new_mode:
+                    item.update(mapping_validation='feedback_mbid_resolves_to_recording_and_artists',
+                                source_recording_mbid=json.loads(row['data']).get('recording_mbid'),
+                                mapping_resolution=json.loads(row['data']).get('mapping_resolution', 'feedback_recording_mbid'),
+                                missing_fields=['recording_msid'] if not row['recording_msid'] else [])
+                yield item
 
     profiles, qualified = [], set()
     for user in state.db.execute("SELECT * FROM users WHERE status='eligible' ORDER BY numeric_id"):
         profile = json.loads(user["data"])
         counts, raw_first, raw_last, first, last = Counter(), None, None, None, None
+        active_dates = set()
         for row in state.db.execute("SELECT data FROM listens WHERE user_id=? ORDER BY listened_at", (user["numeric_id"],)):
             listen = json.loads(row[0])
             status = quality(listen)
@@ -200,18 +226,29 @@ def publish(state, force=False):
             at = listen["listened_at"]
             raw_first = at if raw_first is None else min(raw_first, at)
             raw_last = at if raw_last is None else max(raw_last, at)
-            if status == "complete":
+            if status == accepted:
                 first = at if first is None else min(first, at)
                 last = at if last is None else max(last, at)
+                active_dates.add(at // 86400)
         love_count = sum(1 for _ in complete_feedback(user["name"]))
         span = (last - first) / 86400 if first is not None else 0
         demographics = profile.get("age") is not None and bool(profile.get("gender")) and bool(profile.get("country")) and profile.get("listenbrainz_numeric_id") == user["numeric_id"]
-        passed = bool(demographics and counts["complete"] > 500 and span > 60 and love_count >= 2)
+        activity = span if contract['activity_metric'] == 'span' else len(active_dates)
+        passed = bool((new_mode or demographics) and counts[accepted] > contract['min_listens_exclusive']
+                      and activity > contract['min_activity_days_exclusive']
+                      and love_count >= contract['min_distinct_loves_inclusive'])
         stats = {"listen_quality_counts": dict(counts), "complete_listens": counts["complete"],
                         "complete_history_span_days": span, "distinct_complete_loved_recordings": love_count,
                         "qualified": passed, "snapshot_history_scanned": True,
                         "span_definition": "UTC first-to-last retained listen, not distinct active days",
                         "age_semantics": "Public age at profile observation, not age at historical listening time"}
+        if new_mode:
+            stats = {'listen_quality_counts': dict(counts), 'retained_listens': counts[accepted],
+                     'retained_history_span_days': span, 'retained_active_days_utc': len(active_dates),
+                     'distinct_retained_loved_recordings': love_count, 'qualified': passed,
+                     'snapshot_history_scanned': True, 'demographics_required': False,
+                     'activity_metric': contract['activity_metric'], 'policy': contract,
+                     'span_definition': 'UTC first-to-last retained listen; active_days is a separate count'}
         profiles.append((user["name"], stats))
         if passed:
             qualified.add(user["numeric_id"])
@@ -240,7 +277,11 @@ def publish(state, force=False):
             totals[status] += 1
             if listen.get("recording_mbid"):
                 writers["listens-all-mapped"].add({**listen, "quality_status": status})
-            if row["user_id"] in qualified and status == "complete":
+            if row["user_id"] in qualified and status == accepted:
+                if new_mode:
+                    listen = {**listen, 'quality_status': status,
+                              'mapping_validation': 'recording_title_and_artist_agreement',
+                              'missing_fields': [k for k in ('recording_msid', 'release_name') if not listen.get(k)]}
                 writers["listens"].add(listen)
             if sum(totals.values()) % 2000 == 0:
                 state.progress(exported_listens=sum(totals.values()))
@@ -259,10 +300,19 @@ def publish(state, force=False):
                     "source_plan": state.get("plan"), "feedback_source_sha256": state.get("feedback_source_sha256"),
                     "all_source_members_scanned": True, "users_qualified": len(qualified),
                     "listen_quality_counts": dict(totals),
-                    "strict_user_rules": "public age/gender/country, >500 complete listens, >60-day retained span, >=2 distinct complete loved recordings",
+                    "strict_user_rules": (contract if new_mode else "public age/gender/country, >500 complete listens, >60-day retained span, >=2 distinct complete loved recordings"),
+                    'collection_mode': contract['mode'], 'data_contract_version': 1,
                     "all_mapped_semantics": "Source-mapped candidate listens of profile/love-eligible users, including rows flagged incomplete or conflicting; use listens.jsonl for the strict dataset",
                     "verification_limit": "Spark can contain canonical mapped names; matching metadata is not independent audio verification. Full archive SHA-256 is not claimed for selective range reads.",
                     "files": {w.path.name: {"rows": w.rows, "sha256": w.digest.hexdigest(), "bytes": w.path.stat().st_size} for w in writers.values()}}
+        if new_mode:
+            manifest['scope'] = 'Pinned full listens snapshot of positive-feedback-seeded accounts; no demographic filtering'
+            manifest['all_mapped_semantics'] = ('Source-MBID candidate events, including conflicts/deferred metadata; '
+                                                'not all confirmed. See quality_status and listens.jsonl for accepted events.')
+            manifest['mapping_evidence'] = {'listens': 'MBID resolves; normalized title and credited artist agree; credited artists resolve',
+                                            'feedback': 'User-supplied feedback MBID resolves; no independent evidence of intended version',
+                                            'unmapped': 'Retained in SQLite, excluded from accepted events; no automatic fuzzy guesses',
+                                            'release': contract['release_validation']}
         atomic_json(building / "manifest.json", manifest, state.budget)
         check_manifest(building / "manifest.json", signature)
         os.replace(building, final)

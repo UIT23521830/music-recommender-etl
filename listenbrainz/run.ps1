@@ -1,5 +1,6 @@
 param(
     [string]$StateDir,
+    [ValidateSet('demographic','interactions')][string]$Mode,
     [switch]$ResumeOnNetwork,
     [int]$RetrySeconds = 300,
     [int]$MaxRestarts = 12,
@@ -13,13 +14,18 @@ if ([string]::IsNullOrWhiteSpace($scriptDirectory)) {
     if ([string]::IsNullOrWhiteSpace($scriptFile)) { throw 'Cannot locate this script. Launch it with powershell -File and the script path.' }
     $scriptDirectory = [System.IO.Path]::GetDirectoryName($scriptFile)
 }
-if ([string]::IsNullOrWhiteSpace($StateDir)) { $StateDir = Join-Path $scriptDirectory 'state' }
+if ([string]::IsNullOrWhiteSpace($StateDir)) {
+    $stateFolder = if ($Mode -eq 'interactions') { 'state-interactions' } else { 'state' }
+    $StateDir = Join-Path $scriptDirectory $stateFolder
+}
+$modeArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($Mode)) { $modeArgs = @('--mode', $Mode) }
 if ($RetrySeconds -lt 1 -or $MaxRestarts -lt 0) { throw 'RetrySeconds must be positive; MaxRestarts must be zero or positive.' }
 $pythonExe = Join-Path $scriptDirectory '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonExe)) { $pythonExe = 'python' }
 $restarts = 0
 while ($true) {
-    & $pythonExe -X utf8 -B (Join-Path $scriptDirectory 'pipeline.py') run --state $StateDir @PipelineArgs
+    & $pythonExe -X utf8 -B (Join-Path $scriptDirectory 'pipeline.py') run --state $StateDir @modeArgs @PipelineArgs
     $resultCode = $LASTEXITCODE
     if ($resultCode -ne 2 -or -not $ResumeOnNetwork) { exit $resultCode }
     if ($MaxRestarts -ne 0 -and $restarts -ge $MaxRestarts) { exit $resultCode }

@@ -29,6 +29,9 @@ CREATE INDEX IF NOT EXISTS users_status_name ON users(status,name);
 CREATE INDEX IF NOT EXISTS recordings_status_mbid ON recordings(status,mbid);
 CREATE INDEX IF NOT EXISTS artists_status_mbid ON artists(status,mbid);
 CREATE INDEX IF NOT EXISTS feedback_user_recording_time ON feedback(name,recording_mbid,created DESC);
+CREATE TABLE IF NOT EXISTS candidate_metrics(user_id INTEGER PRIMARY KEY,
+ mapped_listens INTEGER NOT NULL, first_at INTEGER, last_at INTEGER,
+ active_days INTEGER NOT NULL, passes INTEGER NOT NULL);
 """
 
 
@@ -111,6 +114,15 @@ class State:
             "artists_total": self.db.execute("SELECT COUNT(*) FROM artists").fetchone()[0],
             "artists_checked": self.db.execute("SELECT COUNT(*) FROM artists WHERE status!='pending'").fetchone()[0],
         }
+        from .policy import current
+        contract = current(self)
+        values.update(collection_mode=contract['mode'], metadata_policy=contract['metadata_policy'],
+                      release_validation=contract['release_validation'])
+        if contract['mode'] == 'interactions':
+            values.update(recordings_total=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status!='deferred_history'").fetchone()[0],
+                          recordings_checked=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status IN ('done','redirect')").fetchone()[0],
+                          recordings_deferred=self.db.execute("SELECT COUNT(*) FROM recordings WHERE status='deferred_history'").fetchone()[0],
+                          users_history_candidates=self.db.execute('SELECT COUNT(*) FROM candidate_metrics WHERE passes=1').fetchone()[0])
         values.update(fields)
         with self.db:
             self.set("progress", {**self.view, **values})

@@ -1,5 +1,20 @@
 # Music Recommender ETL
 
+## Hai chế độ thu thập
+
+**Mới:** `interactions` thu lịch sử/love và metadata bài–nghệ sĩ, không đọc/lọc tuổi, giới tính, quốc gia người nghe. `demographic` giữ nguyên quy tắc và checkpoint cũ. Hai chế độ dùng state riêng, từ chối trộn policy hoặc đổi ngưỡng trên cursor cũ.
+
+- [Thiết kế, lệnh chạy và notebook Colab/Kaggle](docs/INTERACTIONS.md)
+- [Các trường, khóa nối, độ thiếu và quy tắc mapping](docs/DATA_CONTRACT.md)
+- Kaggle lần đầu: `notebooks/listenbrainz_interactions_kaggle_start.ipynb`; lần sau: `notebooks/listenbrainz_interactions_kaggle.ipynb` với Output mới nhất làm Input.
+- Colab mới: `notebooks/listenbrainz_interactions_colab.ipynb`, checkpoint tự lưu vào Drive riêng.
+
+Local mới: `powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -Mode interactions -ResumeOnNetwork`. Bộ mới mặc định giữ mapping hợp lệ dù thiếu descriptor; chọn `--metadata-policy complete` lúc init nếu yêu cầu đủ mọi trường. Trần dung lượng vẫn áp dụng; không cam kết toàn nguồn vừa trong 2 GiB SQLite.
+
+**Các hướng dẫn complete-case bên dưới mô tả chế độ `demographic` cũ**, vẫn hoạt động khi không truyền mode hoặc khi resume checkpoint cũ.
+
+
+
 Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
 
 ## Cấu trúc

@@ -1,5 +1,6 @@
 param(
     [string]$StateDir,
+    [ValidateSet('demographic','interactions')][string]$Mode,
     [int]$IntervalSeconds = 180
 )
 $ErrorActionPreference = 'Stop'
@@ -10,7 +11,10 @@ if ([string]::IsNullOrWhiteSpace($scriptDirectory)) {
     if ([string]::IsNullOrWhiteSpace($scriptFile)) { throw 'Cannot locate this script. Launch it with powershell -File and the script path.' }
     $scriptDirectory = [System.IO.Path]::GetDirectoryName($scriptFile)
 }
-if ([string]::IsNullOrWhiteSpace($StateDir)) { $StateDir = Join-Path $scriptDirectory 'state' }
+if ([string]::IsNullOrWhiteSpace($StateDir)) {
+    $stateFolder = if ($Mode -eq 'interactions') { 'state-interactions' } else { 'state' }
+    $StateDir = Join-Path $scriptDirectory $stateFolder
+}
 if ($IntervalSeconds -lt 1) { throw 'IntervalSeconds must be positive.' }
 $progressPath = Join-Path $StateDir 'progress.json'
 while ($true) {

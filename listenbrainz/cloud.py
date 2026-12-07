@@ -246,7 +246,7 @@ def bundle(store, output):
     return item
 
 
-def restore(store, state, max_database_bytes=2 * GIB, *, require_plan=False):
+def restore(store, state, max_database_bytes=2 * GIB, *, require_plan=False, expected_policy=None):
     """Try newest verified checkpoint, then previous; never overwrite a live DB."""
     state, store = Path(state).resolve(), Path(store).resolve()
     with writer_lock(state):
@@ -281,6 +281,8 @@ def restore(store, state, max_database_bytes=2 * GIB, *, require_plan=False):
                     plan = json.loads(row[0]) if row else None
                     if require_plan and (not isinstance(plan, dict) or not plan):
                         raise ValueError("Checkpoint does not contain a frozen source plan")
+                    if expected_policy is not None and (not plan or plan.get('policy') != expected_policy):
+                        raise ValueError('Checkpoint collection policy does not match the requested mode')
                 os.replace(stage, state / "state.sqlite3")
                 if plan:
                     atomic_json(state / "source-plan.json", plan)
@@ -341,8 +343,12 @@ def report_progress(state, store, checkpoint=None, *, event="progress", session_
     view = progress_view(state)
     report = {"time_vn": datetime.now(timezone(timedelta(hours=7))).strftime("%d/%m %H:%M:%S"),
               "event": event, "status": view.get("status", "starting"), "phase": view.get("phase", "initializing"),
+              'collection_mode': view.get('collection_mode', 'demographic'),
+              'metadata_policy': view.get('metadata_policy'),
               "profiles": f"{view.get('users_checked', 0)}/{view.get('users_discovered', 0)}",
               "eligible": view.get("users_profile_eligible", 0),
+              'history_candidates': view.get('users_history_candidates'),
+              'recordings_deferred': view.get('recordings_deferred', 0),
               "listens": view.get("listens_stored", 0), "scan_percent": view.get("scan_percent", 0),
               "recordings": f"{view.get('recordings_checked', 0)}/{view.get('recordings_total', 0)}",
               "artists": f"{view.get('artists_checked', 0)}/{view.get('artists_total', 0)}",

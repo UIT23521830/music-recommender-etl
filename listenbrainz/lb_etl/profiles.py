@@ -13,6 +13,7 @@ import zstandard
 
 from .dump import download_feedback
 from .io import MIB, utcnow
+from . import policy
 
 
 LB = "https://api.listenbrainz.org/1"
@@ -188,6 +189,28 @@ def profile_basics(http, name, data):
     return "eligible", numeric
 
 
+def interaction_basics(http, name, data, contract):
+    """Only account identity and activity; never request a MusicBrainz profile."""
+    count, source = http.cached(f"{LB}/user/{quote(name, safe='')}/listen-count")
+    data['sources'].append(source)
+    total = count.get('payload', {}).get('count')
+    if type(total) is not int or total < 0:
+        raise ValueError('Invalid API listen count schema')
+    data['api_listen_count'] = total
+    if total <= contract['min_listens_exclusive']:
+        data['reason'] = 'api_listen_count_below_policy'
+        return 'ineligible', None
+    identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method='POST')
+    account = identity.get('user') or {}
+    if (not isinstance(account.get('name'), str) or account['name'].casefold() != name.casefold()
+            or type(account.get('id')) is not int or account['id'] <= 0):
+        raise ValueError('Numeric account identity did not match username')
+    data.update({'listenbrainz_numeric_id': account['id'], 'demographics_requested': False,
+                 'identity_evidence': {'username': account['name'], 'numeric_id': account['id'], 'source': source}})
+    data['sources'].append(source)
+    return 'eligible', account['id']
+
+
 def collect_feedback(state, http, name, numeric, data):
     key = "feedback_cursor:" + name
     cursor = state.get(key, {"offset": 0, "total": None, "sources": []})
@@ -235,6 +258,7 @@ def collect_feedback(state, http, name, numeric, data):
         state.progress(force=True, feedback_user=name, feedback_items_read=offset, feedback_items_total=total)
     data["sources"].extend(sources)
     data["distinct_loved_recordings_with_mbid"] = len(loved)
+    data['distinct_positive_feedback_entities'] = state.db.execute('SELECT COUNT(*) FROM feedback WHERE name=? AND score=1', (name,)).fetchone()[0]
     data["feedback_pagination_semantics"] = "Live API with per-page observation times; not an atomic snapshot"
     return len(loved)
 
@@ -242,27 +266,34 @@ def collect_feedback(state, http, name, numeric, data):
 def prepare_profiles(state, http, max_users=None):
     if state.get("profiles_done"):
         return True
-    state.snapshot("profiles", status="running")
+    contract = policy.current(state)
+    new_mode = contract['mode'] == 'interactions'
+    phase = 'candidates' if new_mode else 'profiles'
+    seed_minimum = 1 if new_mode else 2
+    state.snapshot(phase, status="running")
     checked = 0
     while True:
-        user = state.db.execute("SELECT name FROM users WHERE status='pending' AND seed_count>=2 ORDER BY name LIMIT 1").fetchone()
+        user = state.db.execute("SELECT name FROM users WHERE status='pending' AND seed_count>=? ORDER BY name LIMIT 1", (seed_minimum,)).fetchone()
         if user is None:
             with state.transaction(8 * MIB):
-                state.db.execute("UPDATE users SET status='insufficient_seed_feedback' WHERE status='pending' AND seed_count<2")
+                state.db.execute("UPDATE users SET status='insufficient_seed_feedback' WHERE status='pending' AND seed_count<?", (seed_minimum,))
                 state.set("profiles_done", True)
                 state.bump_revision()
-            state.snapshot("profiles")
+            state.snapshot(phase)
             return True
         name = user["name"]
         state.progress(force=True, current_user=name, feedback_user=None, feedback_items_read=None, feedback_items_total=None)
         data = {"user_id": name, "checked_at_utc": utcnow(), "sources": []}
         status, numeric = "ineligible", None
         try:
-            status, numeric = profile_basics(http, name, data)
+            status, numeric = interaction_basics(http, name, data, contract) if new_mode else profile_basics(http, name, data)
             if status == "eligible":
                 count = collect_feedback(state, http, name, numeric, data)
-                status = "eligible" if count >= 2 else "ineligible"
-                data["reason"] = "profile_and_love_gate_passed" if status == "eligible" else "fewer_than_two_distinct_mapped_loves"
+                preliminary_loves = data['distinct_positive_feedback_entities'] if new_mode else count
+                status = "eligible" if preliminary_loves >= contract['min_distinct_loves_inclusive'] else "ineligible"
+                data["reason"] = (("activity_and_love_gate_passed" if new_mode else "profile_and_love_gate_passed")
+                                  if status == "eligible" else
+                                  ('insufficient_distinct_feedback_entities' if new_mode else 'fewer_than_two_distinct_mapped_loves'))
         except requests.HTTPError as error:
             if error.response is None or error.response.status_code not in (404, 410):
                 raise
@@ -273,8 +304,8 @@ def prepare_profiles(state, http, max_users=None):
             state.db.execute("DELETE FROM meta WHERE key=?", ("feedback_cursor:" + name,))
             state.bump_revision()
         http.prune_cache()
-        state.snapshot("profiles", current_user=name)
+        state.snapshot(phase, current_user=name)
         checked += 1
         if max_users and checked >= max_users:
-            state.snapshot("profiles", status="bounded_stop")
+            state.snapshot(phase, status="bounded_stop")
             return False
