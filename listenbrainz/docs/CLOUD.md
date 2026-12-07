@@ -56,3 +56,9 @@ python -X utf8 -B run_tests.py
 ```
 
 Các kiểm thử cloud dùng database tổng hợp: round-trip dữ liệu/cursor, ZIP sai đường dẫn/hash/kích thước, từ chối ghi đè state hiện có, fallback khi bản mới hỏng, giữ hai generation, lỗi ghi marker/read-back, quota, lưu trong lúc nghỉ retry, dừng có backup cuối và mô phỏng mất VM bằng việc kill cả writer lẫn supervisor rồi xóa ổ VM tạm. Sau restore kiểm tra cursor khác 0, chạy tiếp và không trùng. Đây là kiểm thử local/CI; không phải xác nhận đã chạy tài khoản Google/Drive thực tế hoặc quét xong nguồn thật.
+
+## Backup khi collector đang ghi liên tục
+
+Bản copy SQLite dùng một bước backup API để giữ read lock nhất quán trong lúc copy local, tránh việc ghi từ collector làm backup incremental khởi động lại liên tục. Collector có thể chờ ghi trong khoảng copy; kết nối writer đợi khóa tối đa 120 giây. Nén gzip và kiểm tra bản copy trên kho lưu diễn ra sau khi đã nhả read lock.
+
+Mốc 90 giây vẫn hủy thao tác backup chưa hoàn tất/bị busy và giữ bản trước. Một bước copy đã báo SQLITE_DONE không bị vứt bỏ chỉ vì callback được gọi sau mốc này. Đây không phải giới hạn cứng có thể ngắt giữa một SQLite backup step; copy trên ổ rất chậm vẫn có thể kéo dài. Hạn mức database/state/checkpoint và reserve ổ đĩa giữ nguyên.

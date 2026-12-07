@@ -38,7 +38,9 @@ class State:
         # export paths use the full name. Compare canonical paths consistently.
         self.root, self.budget = Path(root).resolve(), budget
         budget.check(8 * MIB)
-        self.db = sqlite3.connect(self.root / "state.sqlite3", timeout=5)
+        # A consistent checkpoint may hold a read lock while copying up to the
+        # bounded DB size. Wait through it instead of aborting a scan transaction.
+        self.db = sqlite3.connect(self.root / "state.sqlite3", timeout=120)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=DELETE")
         self.db.execute("PRAGMA synchronous=FULL")

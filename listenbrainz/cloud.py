@@ -88,12 +88,15 @@ def snapshot(state, store, max_store_bytes=4 * GIB):
         deadline = time.monotonic() + 90
 
         def progress(status, remaining, total):
-            if time.monotonic() > deadline:
+            if status != sqlite3.SQLITE_DONE and time.monotonic() > deadline:
                 raise TimeoutError("SQLite backup exceeded 90 seconds; previous checkpoint is preserved")
 
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)) as source:
             with closing(sqlite3.connect(copy)) as target:
-                source.backup(target, pages=128, progress=progress, sleep=0.05)
+                # One read-locked copy prevents an active collector from repeatedly
+                # restarting an incremental backup. The writer waits only for this
+                # local copy, not for compression or the remote read-back below.
+                source.backup(target, pages=-1, progress=progress, sleep=0.05)
                 if target.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise ValueError("SQLite backup did not pass quick_check")
                 checked = target.execute("SELECT COUNT(*) FROM users WHERE status!='pending'").fetchone()[0]
