@@ -46,7 +46,7 @@ READY = False
     bootstrap = '''from pathlib import Path
 import subprocess, sys
 assert sys.version_info >= (3, 11), 'Cần Python 3.11 trở lên.'
-assert Path('/kaggle/input').is_dir(), 'Chạy notebook trong Kaggle.'
+assert Path('/kaggle/working').is_dir(), 'Chạy notebook trong Kaggle.'
 REPO = Path('/tmp/music-recommender-etl')
 if not REPO.exists():
     subprocess.run(['git', 'clone', '--single-branch', '--branch', 'main', 'https://github.com/UIT23521830/music-recommender-etl.git', str(REPO)], check=True)
