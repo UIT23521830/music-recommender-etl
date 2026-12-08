@@ -40,7 +40,8 @@ class BulkTests(Isolated):
     result=v4.LoveHatePolicyTests.result
     def setUp(self):
         super().setUp();self.extra=TemporaryDirectory(prefix='lb-bulk-test-');self.addCleanup(self.extra.cleanup)
-        self.space=Path(self.extra.name);self.base=self.space/'output';self.base.mkdir()
+        # Windows CI can return an 8.3 TEMP alias; checkpoint paths are resolved.
+        self.space=Path(self.extra.name).resolve();self.base=self.space/'output';self.base.mkdir()
     def catalog(self):
         cat=Catalog(self.base/'workspace',min_free=0);self.addCleanup(cat.close)
         with cat.transaction():
