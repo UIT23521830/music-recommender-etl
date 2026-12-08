@@ -1,8 +1,8 @@
 # Music Recommender ETL
 
-**Bản hiện tại — 2.4.1:** thu love (`score=1`), bài được chính user nghe >500 lần và hate (`score=-1`) có nhãn riêng. Khoảng hoạt động >60 ngày tính từ toàn bộ lịch sử snapshot trước lọc. Có đúng hai chế độ chạy mới: có hoặc không có nhân khẩu học. Một notebook dùng được cho cả lần đầu chưa có checkpoint và các lần sau có private Input.
+**Bản hiện tại — 2.5.0, chia lô:** feedback được lưu thành part nén bất biến, database điều phối nhỏ giữ cursor/job. Chế độ `auto` xử lý từng cohort lịch sử/metadata và thu thêm user xen kẽ, không chờ hết mọi ứng viên. Giữ nguyên policy v4 love/hate và điều kiện >500 lượt/user–recording, hoạt động >60 ngày trước lọc. [Chuyển checkpoint đầy và chạy tiếp trên Kaggle](docs/SHARDED_KAGGLE.md).
 
-**Tối ưu 2.4.1:** user mới dùng identity + feedback chung thay cho count + identity + love + hate; retry JSON lỗi có giới hạn tại request. Giữ nguyên policy/checkpoint v4 và cursor dở của 2.4.0. [Phép đo, giới hạn và cách nâng cấp](docs/API_OPTIMIZATION.md).
+**Checkpoint 2.4 đang đầy:** chuyển đổi có đối chiếu từng cột SQL, raw JSON, nguồn và cursor; giữ ZIP gốc. Không chạy notebook SQLite cũ với checkpoint chia lô. Không khẳng định nguồn toàn cầu vừa mọi quota hoặc có thể tự merge hai VM song song. [Tối ưu API vẫn giữ](docs/API_OPTIMIZATION.md).
 
 [![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
@@ -12,16 +12,16 @@ Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị �
 
 | Bản | Nhân khẩu học người nghe | Notebook |
 | --- | --- | --- |
-| Không nhân khẩu học | Không đọc/lọc tuổi, giới tính, quốc gia | [Tải notebook](notebooks/music_kaggle_without_demographics.ipynb) |
-| Có nhân khẩu học | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Tải notebook](notebooks/music_kaggle_with_demographics.ipynb) |
+| Không nhân khẩu học | Không đọc/lọc tuổi, giới tính, quốc gia | [Tải notebook](notebooks/music_sharded_without_demographics.ipynb) |
+| Có nhân khẩu học | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Tải notebook](notebooks/music_sharded_with_demographics.ipynb) |
 
 Cả hai dùng cùng quy tắc: bài dương khi user love **HOẶC** chính user nghe bản thu >500 lần sau mapping/làm sạch; user hoạt động >60 ngày từ toàn lịch sử trước lọc, không yêu cầu >=2 love. Hate của user đạt điều kiện được thêm riêng, không áp ngưỡng >500 cho bài hate. Metadata available giữ null/[] cho descriptor thiếu; recording/nghệ sĩ phải nối được. Không giới hạn ở mẫu 50 user.
 
-**Lần đầu:** CPU + Internet + Private, giữ `FIRST_RUN=True`, không cần Input → Save & Run All. **Lần sau:** tạo private Dataset từ `checkpoint-latest.zip` mới nhất trong Output đã lưu thành công, Add Input, đặt `FIRST_RUN=False` → Save & Run All. Không cần đổi notebook. Khôi phục luôn được ưu tiên; sai mode/hỏng checkpoint thì dừng, không reset.
+**Chạy tiếp bộ đã chuyển:** tạo private Dataset từ `sharded-checkpoint-....zip` mới nhất → Add Input → giữ `FIRST_RUN=False`, `STAGE='auto'` → Save & Run All. CPU + Internet + Notebook Private. Các lần sau dùng ZIP chia lô mới nhất từ Output đã lưu thành công; giữ nguyên lineage/mode. [Hướng dẫn từng bước](docs/SHARDED_KAGGLE.md).
 
-[Hướng dẫn từng bước, tiến độ và giới hạn lưu trữ](docs/KAGGLE_V4.md). Checkpoint local khoảng 3 phút/lần, log 10 phút/lần, một batch 10 giờ. Chỉ version/Output đã lưu thành công là bản bền vững; VM bị hủy có thể mất tiến độ chưa xuất Output. State 4 GiB, SQLite 2 GiB, kho checkpoint 4 GiB, dự trữ ổ 5 GiB; toàn nguồn có thể cần backend lớn hơn. Không tải full TAR xuống ổ và không tự thu dữ liệu khi push GitHub.
+Checkpoint khoảng 3 phút, log 10 phút; một phiên tối đa 10 giờ. Mỗi ZIP tự chứa control, parts, completed jobs và worker dở. Chỉ Output/version đã lưu thành công là bền vững. Workspace 12 GiB, coordinator 512 MiB, một worker SQLite 2 GiB, ZIP checkpoint 5 GiB, dự trữ 5 GiB; lô/user hoặc tổng bộ quá lớn vẫn có thể cần backend lớn hơn. Không cắt lịch sử để ép ngưỡng đạt hoặc xóa dữ liệu gốc.
 
-Policy v4 và hai chế độ dùng state riêng. Notebook cũ v1/v2/v3 giữ lại chỉ để resume nguyên quy tắc trước đó; không tự chuyển cursor cũ thành dữ liệu love/hate v4.
+Notebook v4 cũ và notebook chia lô dùng transport khác nhau; source policy v4 giữ nguyên. Notebook cũ còn trong repo để tương thích checkpoint trước đó, không dùng để resume bộ chia lô.
 
 ## Cấu trúc
 
@@ -32,7 +32,9 @@ listenbrainz/
   cloud.py             # Điều phối phiên và backup/restore
   colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   kaggle_ui.py         # Khôi phục Input và đóng gói Output cho batch Kaggle
-  kaggle_workflow.py    # Hai mode v4; first-run/resume và kiểm tra policy
+  sharded_pipeline.py # Runner chia lô: thu user, quét lịch sử, metadata và export
+  sharded_kaggle.py    # Import/restore transport chia lô trên Kaggle
+  kaggle_workflow.py   # Transport SQLite v4 trước chia lô
   interactions_ui.py   # Tương thích checkpoint interactions trước v4
   lb_etl/              # I/O, state, profiles, scan, metadata, export
   configs/             # Cấu hình mẫu, không chứa key

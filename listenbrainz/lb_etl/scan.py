@@ -90,7 +90,7 @@ def commit_batch(state, member, group, batch_no, rows, users, next_cursor, *, so
         state.set("scan_cursor", next_cursor)
 
 
-def scan(state, http, source, max_batches=None, max_members=None, max_row_group_mib=512):
+def scan(state, http, source, max_batches=None, max_members=None, max_row_group_mib=512, *, inventory=None):
     if state.get("scan_done"):
         return True
     users = {r["numeric_id"]: r["name"] for r in state.db.execute("SELECT name,numeric_id FROM users WHERE status='eligible'")}
@@ -103,7 +103,10 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
     cursor = state.get("scan_cursor", {"tar_offset": 0, "group": 0, "batch": 0})
     batches, members = 0, 0
     while cursor["tar_offset"] < source["bytes"]:
-        member = next_member(http, source, cursor["tar_offset"])
+        cached = inventory.get(cursor['tar_offset']) if inventory else None
+        member = cached.get('member') if cached else next_member(http, source, cursor['tar_offset'])
+        if inventory and cached is None:
+            inventory.put(cursor['tar_offset'],{'member':member})
         if member is None:
             if state.get("parquet_members_done", 0) == 0:
                 raise ValueError("No completed Parquet members; refusing to mark an empty/wrong TAR as a full scan")
@@ -115,11 +118,27 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
         state.progress(force=True, current_member=member["name"], archive_bytes_visited=member["header_offset"],
                        scan_percent=100 * member["header_offset"] / source["bytes"])
         if member["regular"] and member["name"].endswith(".parquet"):
+            ranges = cached.get('user_ranges') if cached else None
+            if ranges and all(r is not None for r in ranges):
+                relevant = any((i:=bisect_left(sorted_ids,r[0]))<len(sorted_ids) and sorted_ids[i]<=r[1] for r in ranges)
+                if not relevant:
+                    cursor={'tar_offset':member['next_offset'],'group':0,'batch':0}
+                    with state.transaction(8*MIB):
+                        state.set('scan_cursor',cursor)
+                        state.set('parquet_members_done',state.get('parquet_members_done',0)+1)
+                    state.progress(force=True,scan_percent=100*cursor['tar_offset']/source['bytes'],inventory_member_pruned=True)
+                    continue
             with RangeFile(http, source, member["data_offset"], member["size"]) as remote:
                 parquet = pq.ParquetFile(remote, pre_buffer=False, buffer_size=0)
                 if set(parquet.schema_arrow.names) != EXPECTED_COLUMNS:
                     raise ValueError("Spark schema changed; inspect source and migrate before resuming")
                 user_column = parquet.schema.names.index("user_id")
+                if inventory and not ranges:
+                    values=[]
+                    for index in range(parquet.metadata.num_row_groups):
+                        stat=parquet.metadata.row_group(index).column(user_column).statistics
+                        values.append([stat.min,stat.max] if stat is not None and stat.has_min_max and type(stat.min) is int and type(stat.max) is int else None)
+                    inventory.put(member['header_offset'],{'member':member,'user_ranges':values})
                 for group in range(cursor["group"], parquet.metadata.num_row_groups):
                     info = parquet.metadata.row_group(group)
                     stats = info.column(user_column).statistics

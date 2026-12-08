@@ -580,6 +580,15 @@ def publish(state, force=False):
                     'feedback_label':'love for score=1; hate for score=-1. No implicit negative sampling.',
                     'also_in_positive_preferences':'This hate pair also satisfies the positive OR rule in separately timestamped observations.',
                     'feedback_applies_at_listen_time':'not_assumed: later feedback is not a label for the feeling at an earlier listen.'})
+        cohort=(state.get('plan') or {}).get('cohort')
+        if cohort:
+            manifest.update(collection_kind='sealed-user-cohort',cohort=cohort,
+                scope='All pinned source members considered for exactly this sealed user cohort; not a complete global collection',
+                global_collection_complete=False)
+            text=(building/'README.md').read_text(encoding='utf-8')
+            text='## Phạm vi lô đã niêm phong\n\nBộ này chỉ gồm user của cohort '+cohort['id']+'. Không phải toàn bộ user của bộ thu. Các bảng recordings/artists có thể trùng giữa lô; ghép theo MBID, không cộng số bài giữa lô. Phạm vi được ghi trong manifest.cohort.\n\n'+text
+            content=text.encode('utf-8');atomic_bytes(building/'README.md',content,state.budget)
+            manifest['documentation']={'file':'README.md','bytes':len(content),'sha256':hashlib.sha256(content).hexdigest()}
         atomic_json(building / "manifest.json", manifest, state.budget)
         check_manifest(building / "manifest.json", signature)
         os.replace(building, final)
