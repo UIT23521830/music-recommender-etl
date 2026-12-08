@@ -71,15 +71,16 @@ def normalized_page(rows,name,numeric,source,allowed):
     return out
 
 
-def collect_user(cat,http,tick):
+def collect_user(cat,http,tick,*,identity=None,skip_feedback=False,feedback_metadata=None):
     user=cat.db.execute("SELECT * FROM users WHERE status='pending' ORDER BY name LIMIT 1").fetchone()
     if not user:return False
     name=user['name'];data=json.loads(user['data']) if user['data'] else {'user_id':name,'sources':[]}
     data.setdefault('sources',[]);contract=cat.get('plan')['policy']
     try:
-        status,numeric=(profiles.modern_profile_basics(http,name,data,contract) if contract['mode']=='demographic' else
-                        profiles.interaction_basics(http,name,data,contract))
-        if status=='eligible':
+        opts={'identity':identity} if identity is not None else {}
+        status,numeric=(profiles.modern_profile_basics(http,name,data,contract,**opts) if contract['mode']=='demographic' else
+                        profiles.interaction_basics(http,name,data,contract,**opts))
+        if status=='eligible' and not skip_feedback:
             # Imported cursor names and offsets keep their original query method.
             separate=cat.get('feedback_cursor:'+name) is not None or cat.get('feedback_cursor:-1:'+name) is not None
             methods=[1,-1] if separate else [None]
@@ -92,6 +93,7 @@ def collect_user(cat,http,tick):
                 while total is None or offset<total:
                     cat.progress(phase='users',current_user=name,feedback_offset=offset,feedback_total=total)
                     params={'count':size,'offset':offset,'metadata':'false' if score==1 else 'true'}
+                    if feedback_metadata is not None:params['metadata']='true' if feedback_metadata else 'false'
                     if score is not None:params={'score':score,**params}
                     try:page,source=http.cached(f'{profiles.LB}/feedback/user/{quote(name,safe="")}/get-feedback',params)
                     except ValueError as error:
@@ -114,6 +116,10 @@ def collect_user(cat,http,tick):
                 data['sources'].extend(sources)
             data.update(reason='identity_and_feedback_observed_no_item_gate_yet',feedback_scores_requested=[1,-1],
                         feedback_pagination_semantics='Immutable saved page observations; not an atomic live snapshot')
+        elif status=='eligible':
+            data['sources'].append(data['bulk_feedback_source'])
+            data.update(reason='bulk_snapshot_feedback_and_verified_identity_no_item_gate_yet',feedback_scores_requested=[1,-1],
+                        feedback_pagination_semantics='Full checksum-verified recording-feedback dump snapshot; no per-user API pagination')
     except requests.HTTPError as error:
         if error.response is None or error.response.status_code not in (404,410):raise
         status,numeric='unavailable',None;data['reason']=f'public_account_or_profile_http_{error.response.status_code}'
@@ -196,11 +202,12 @@ def mark_complete(cat,job,final):
         cat.set('active_job',None)
 
 
-def complete_job(cat,job,state):
+def complete_job(cat,job,state,*,archive_suffix='.zip'):
+    if archive_suffix not in ('.zip','.job.bin'):raise ValueError('Unsupported completed archive encoding')
     manifest=publish(state);source=(state.root/state.get('published_manifest')).parent
     check_manifest(source/'manifest.json')
     folder=cat.root/'completed';folder.mkdir(exist_ok=True)
-    final=folder/(job['id']+'.zip');partial=folder/('.'+job['id']+'.zip.part')
+    final=folder/(job['id']+archive_suffix);partial=folder/('.'+job['id']+archive_suffix+'.part')
     cat.budget.check((state.root/'state.sqlite3').stat().st_size+sum(p.stat().st_size for p in source.iterdir() if p.is_file())+MIB)
     if partial.exists():partial.unlink()  # Exact unpublished file for this job, never a source archive.
     try:

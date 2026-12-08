@@ -44,6 +44,16 @@ CREATE TABLE IF NOT EXISTS history_jobs(job_id TEXT NOT NULL,part_id TEXT NOT NU
 CREATE TABLE IF NOT EXISTS history_batches(member INTEGER NOT NULL,row_group INTEGER NOT NULL,batch INTEGER NOT NULL,
  rows INTEGER NOT NULL,logical_sha256 TEXT NOT NULL,PRIMARY KEY(member,row_group,batch));
 CREATE TABLE IF NOT EXISTS shared_responses(key TEXT PRIMARY KEY,file TEXT UNIQUE NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bulk_sources(id TEXT PRIMARY KEY,kind TEXT NOT NULL,source TEXT NOT NULL,expected_sha256 TEXT NOT NULL,
+ downloaded INTEGER NOT NULL DEFAULT 0,verified INTEGER NOT NULL DEFAULT 0,cursor INTEGER NOT NULL DEFAULT 0,processed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bulk_chunks(source_id TEXT NOT NULL,ordinal INTEGER NOT NULL,file TEXT UNIQUE NOT NULL,
+ bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(source_id,ordinal));
+CREATE TABLE IF NOT EXISTS bulk_targets(name TEXT PRIMARY KEY COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS bulk_identities(name TEXT PRIMARY KEY COLLATE NOCASE,numeric_id INTEGER NOT NULL,evidence TEXT NOT NULL,conflict INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS bulk_identity_numeric ON bulk_identities(numeric_id);
+CREATE TABLE IF NOT EXISTS bulk_feedback_parts(id TEXT PRIMARY KEY,file TEXT UNIQUE NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL,rows INTEGER NOT NULL,loves INTEGER NOT NULL,hates INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bulk_feedback_index(name TEXT NOT NULL,part_id TEXT NOT NULL,rows INTEGER NOT NULL,PRIMARY KEY(name,part_id));
+CREATE TABLE IF NOT EXISTS bulk_feedback_users(name TEXT PRIMARY KEY COLLATE NOCASE,rows INTEGER NOT NULL,raw_bytes INTEGER NOT NULL,missing_ids INTEGER NOT NULL DEFAULT 0);
 '''
 
 
@@ -55,18 +65,18 @@ class ShardBudget(Budget):
     """
     def __init__(self,root,max_bytes,min_free):
         super().__init__(root,max_bytes,min_free);self.immutable={}
-        for folder in ('parts','completed','history-parts','metadata-parts'):
+        for folder in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback'):
             p=self.root/folder
             if p.exists():
                 for path,info in regular_files(p):self.immutable[str(Path(path).resolve())]=info.st_size
     def published(self,path):
         p=Path(path).resolve()
-        if p.parent not in tuple(self.root/n for n in ('parts','completed','history-parts','metadata-parts')):raise ValueError('Unexpected immutable publication path')
+        if p.parent not in tuple(self.root/n for n in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback')):raise ValueError('Unexpected immutable publication path')
         self.immutable[str(p)]=p.stat().st_size
     def used(self):
         total=sum(self.immutable.values())
         for p in self.root.iterdir():
-            if p.name in ('parts','completed','history-parts','metadata-parts'):continue
+            if p.name in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback'):continue
             if p.is_symlink():raise ValueError('Workspace symlink refused')
             if p.is_file():total+=p.stat().st_size
             elif p.is_dir():total+=sum(info.st_size for _,info in regular_files(p))
@@ -92,12 +102,13 @@ def safe_relative(name):
 
 
 class Catalog:
-    def __init__(self,root,*,max_bytes=12*GIB,min_free=5*GIB):
+    def __init__(self,root,*,max_bytes=12*GIB,min_free=5*GIB,max_control_bytes=DB_LIMIT):
         self.root=Path(root).resolve();self.budget=Budget(self.root,max_bytes,min_free)
         self.db=sqlite3.connect(self.root/'control.sqlite3',timeout=120)
         self.db.row_factory=sqlite3.Row
         self.db.execute('PRAGMA synchronous=FULL');self.db.execute('PRAGMA journal_mode=DELETE')
-        self.db.execute(f'PRAGMA max_page_count={DB_LIMIT//4096}')
+        page_size=self.db.execute('PRAGMA page_size').fetchone()[0]
+        self.db.execute(f'PRAGMA max_page_count={max_control_bytes//page_size}')
         self.db.execute('PRAGMA temp_store=MEMORY');self.db.executescript(SCHEMA)
         self.budget=ShardBudget(self.root,max_bytes,min_free);self.budget.check()
         try:self.view=json.loads((self.root/'progress.json').read_text(encoding='utf-8'))
@@ -130,6 +141,9 @@ class Catalog:
                     jobs_ready=self.db.execute("SELECT COUNT(*) FROM jobs WHERE status='ready'").fetchone()[0],
                     jobs_complete=self.db.execute("SELECT COUNT(*) FROM jobs WHERE status='complete'").fetchone()[0],
                     free_gib=round(shutil.disk_usage(self.root).free/GIB,2))
+        bulk_rows,bulk_loves,bulk_hates=self.db.execute('SELECT COALESCE(SUM(rows),0),COALESCE(SUM(loves),0),COALESCE(SUM(hates),0) FROM bulk_feedback_parts').fetchone()
+        view['bulk_feedback_observations']=bulk_rows
+        view['feedback_observations']+=bulk_rows;view['loves']+=bulk_loves;view['hates']+=bulk_hates
         atomic_json(self.root/'progress.json',view,self.budget)
         return view
 
@@ -198,6 +212,8 @@ class Catalog:
             parts=[]
             for name in names:parts.extend(dict(p) for p in self.db.execute('SELECT * FROM parts WHERE user_name=? ORDER BY id',(name,)))
             core={'lineage':self.get('lineage'),'users':names,'part_ids':[p['id'] for p in parts]}
+            bulk_parts=sorted({p[0] for name in names for p in self.db.execute('SELECT part_id FROM bulk_feedback_index WHERE name=?',(name,))})
+            if bulk_parts:core['bulk_part_ids']=bulk_parts
             job_id='job-'+sha(json.dumps(core,sort_keys=True).encode())[:24]
             item={**core,'id':job_id,'parts':parts,'created_at_utc':utcnow(),
                   'scope':'Exactly this sealed user cohort; source histories use the original pinned snapshot'}
@@ -207,6 +223,8 @@ class Catalog:
             group=[];size=0
         for user in users:
             n=self.db.execute('SELECT COALESCE(SUM(raw_bytes),0) FROM parts WHERE user_name=?',(user['name'],)).fetchone()[0]
+            bulk_size=self.db.execute('SELECT raw_bytes FROM bulk_feedback_users WHERE name=?',(user['name'],)).fetchone()
+            if bulk_size:n+=bulk_size[0]
             if group and (len(group)>=max_users or size+n>max_raw):seal()
             group.append(user);size+=n
         if flush or len(group)>=max_users or size>=max_raw:seal()
@@ -310,6 +328,7 @@ def migrate_database(database,destination,*,source_marker=None,resume_stage=None
 
 def snapshot(cat,store,*,active_database=None):
     """Self-contained ZIP: frozen coordinator + immutable referenced files."""
+    if cat.get('execution_engine')=='single-pass/v1':raise ValueError('Use the single-pass directory checkpoint; legacy ZIP omits global/bulk data')
     store=Path(store).resolve();store.mkdir(parents=True,exist_ok=True)
     if store.is_relative_to(cat.root):raise ValueError('Checkpoint store must be outside active workspace')
     cat.budget.check(64*MIB)

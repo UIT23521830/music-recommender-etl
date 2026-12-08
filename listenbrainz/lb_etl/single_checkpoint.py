@@ -15,12 +15,14 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import time
 import uuid
+import zipfile
 
 from .io import Budget,CapacityError,GIB,MIB,atomic_json,utcnow
 from .shards import digest,safe_relative
 from .shared_history import ENGINE,authenticated
 
-FORMAT='listenbrainz-single-pass/v1'
+FORMAT='listenbrainz-single-pass/v2'
+LEGACY_FORMAT='listenbrainz-single-pass/v1'
 OUTPUT_LIMIT=18*GIB
 WORKSPACE_LIMIT=14*GIB
 
@@ -30,6 +32,10 @@ def references(db):
     for table in ('parts','history_parts','shared_responses'):
         result.update(dict(db.execute(f'SELECT file,sha256 FROM {table}')))
     result.update(dict(db.execute("SELECT completed_file,completed_sha256 FROM jobs WHERE status='complete'")))
+    tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'bulk_feedback_parts' in tables:result.update(dict(db.execute('SELECT file,sha256 FROM bulk_feedback_parts')))
+    if 'bulk_chunks' in tables:
+        result.update(dict(db.execute('SELECT c.file,c.sha256 FROM bulk_chunks c JOIN bulk_sources s ON s.id=c.source_id WHERE s.processed=0')))
     return result
 
 
@@ -91,11 +97,14 @@ def snapshot(cat,store,*,active_database=None):
                     worker=scratch/'worker.sqlite3';backup(source,worker)
                     worker_info=gzip_database(worker,stage/'worker.sqlite.bin')
                     worker_info['job_id']=active
-                completed=cat.root/'completed'/(active+'.zip')
-                if completed.is_file():files[cat.root.name+'/completed/'+completed.name]={'bytes':completed.stat().st_size,'sha256':digest(completed)}
+                for suffix in ('.zip','.job.bin'):
+                    completed=cat.root/'completed'/(active+suffix)
+                    if completed.is_file():files[cat.root.name+'/completed/'+completed.name]={'bytes':completed.stat().st_size,'sha256':digest(completed)}
             for p in stage.iterdir():
                 if p.is_file():files['checkpoints/'+ident+'/'+p.name]={'bytes':p.stat().st_size,'sha256':digest(p)}
-            manifest={'format':FORMAT,'execution_engine':ENGINE,'created_at_utc':utcnow(),'lineage':lineage,
+            is_bulk=cat.get('bulk_first_enabled') or bool(cat.db.execute('SELECT 1 FROM bulk_sources LIMIT 1').fetchone())
+            manifest={'format':FORMAT if is_bulk else LEGACY_FORMAT,'execution_engine':ENGINE,'created_at_utc':utcnow(),'lineage':lineage,
+                      'required_features':['bulk-sources','bulk-feedback-parts','gap-enrichment'] if is_bulk else [],
                       'workspace_name':cat.root.name,'control':control_info,'worker':worker_info,'files':files,
                       'database_encoding':'gzip under opaque .sqlite.bin suffix',
                       'durability':'Durable only after Kaggle successfully saves this Output version'}
@@ -110,7 +119,7 @@ def snapshot(cat,store,*,active_database=None):
         for old in owned[2:]:
             if old.resolve().parent!=store or old.is_symlink():raise ValueError('Unsafe old snapshot path')
             prior=json.loads((old/'SINGLE_PASS.json').read_text(encoding='utf-8'))
-            if prior.get('format')==FORMAT and prior.get('lineage')==lineage:shutil.rmtree(old)
+            if prior.get('format') in (FORMAT,LEGACY_FORMAT) and prior.get('lineage')==lineage:shutil.rmtree(old)
         return marker
     finally:
         if stage.exists() and stage.resolve().parent==store and stage.name.startswith('.building-checkpoint-'):shutil.rmtree(stage)
@@ -120,7 +129,7 @@ def inspect(marker):
     marker=Path(marker).resolve()
     if marker.is_symlink() or marker.name!='SINGLE_PASS.json' or marker.stat().st_size>64*MIB:raise ValueError('Invalid single-pass manifest')
     m=json.loads(marker.read_text(encoding='utf-8'))
-    if m.get('format')!=FORMAT or m.get('execution_engine')!=ENGINE:raise ValueError('Unsupported single-pass format')
+    if m.get('format') not in (FORMAT,LEGACY_FORMAT) or m.get('execution_engine')!=ENGINE:raise ValueError('Unsupported single-pass format')
     if marker.parent.parent.name!='checkpoints':raise ValueError('Single-pass manifest must keep its checkpoint directory structure')
     base=marker.parents[2]
     name=m['workspace_name']
@@ -165,11 +174,12 @@ def restore(marker,root,*,expected_policy):
         with closing(sqlite3.connect(stage/'control.sqlite3')) as db:
             meta={k:json.loads(v) for k,v in db.execute('SELECT key,value FROM meta')}
             if meta.get('execution_engine')!=ENGINE or meta.get('lineage')!=m['lineage'] or meta['plan']['policy']!=expected_policy:raise ValueError('Wrong engine, lineage or policy; no reset')
+            if m['format']==FORMAT and not meta.get('bulk_first_enabled'):raise ValueError('Bulk snapshot is missing its execution capability flag')
             refs=references(db)
             workspace_entries={n[len(m['workspace_name'])+1:] for n in m['files'] if n.startswith(m['workspace_name']+'/')}
             allowed=set(refs)|{'MIGRATION.json'}
             active=meta.get('active_job')
-            if active:allowed.add('completed/'+active+'.zip')
+            if active:allowed.update('completed/'+active+suffix for suffix in ('.zip','.job.bin'))
             if not workspace_entries.issubset(allowed) or not set(refs).issubset(workspace_entries):
                 raise ValueError('Unexpected/missing immutable workspace files')
             for name,expected in refs.items():
@@ -192,3 +202,34 @@ def restore(marker,root,*,expected_policy):
         return m
     finally:
         if stage.exists() and stage.resolve().parent==root.parent and stage.name.startswith('.restoring-single-'):shutil.rmtree(stage)
+
+
+def restore_zip(path,marker_name,root,*,expected_policy):
+    """Accept a whole Output ZIP even if Kaggle does not auto-extract it."""
+    with zipfile.ZipFile(path) as archive:
+        names=archive.namelist()
+        if len(names)!=len(set(names)) or len(names)>200000:raise ValueError('Invalid Output ZIP inventory')
+        safe_relative(marker_name)
+        if archive.getinfo(marker_name).file_size>64*MIB:raise ValueError('Output manifest too large')
+        m=json.loads(archive.read(marker_name))
+        if not isinstance(m,dict) or m.get('format') not in (FORMAT,LEGACY_FORMAT) or not isinstance(m.get('files'),dict):raise ValueError('Invalid Output manifest')
+        # PurePosixPath is required: ZIP names always use '/', including Windows.
+        from pathlib import PurePosixPath
+        if PurePosixPath(marker_name).parent.parent.name!='checkpoints':raise ValueError('Invalid Output checkpoint layout')
+        prefix=PurePosixPath(marker_name).parents[2]
+        wanted={str(prefix/n):f for n,f in m['files'].items()}
+        wanted[marker_name]={'bytes':archive.getinfo(marker_name).file_size}
+        if any(not isinstance(f,dict) or type(f.get('bytes')) is not int or f['bytes']<0 for f in wanted.values()):raise ValueError('Invalid Output byte accounting')
+        total=sum(f['bytes'] for f in wanted.values())
+        if total>OUTPUT_LIMIT:raise ValueError('Output ZIP exceeds quota')
+        with TemporaryDirectory(prefix='lb-single-input-') as scratch:
+            scratch=Path(scratch)
+            if shutil.disk_usage(scratch).free<2*total+5*GIB:raise CapacityError('Output ZIP restore reserve reached')
+            for name,expected in wanted.items():
+                safe_relative(name)
+                if name not in archive.NameToInfo:raise ValueError('Output ZIP is missing a referenced member')
+                info=archive.getinfo(name)
+                if info.file_size!=expected['bytes'] or info.external_attr>>16&0o170000==0o120000:raise ValueError('Invalid Output ZIP member')
+                target=scratch/name;target.parent.mkdir(parents=True,exist_ok=True)
+                with archive.open(name) as source,target.open('xb') as out:shutil.copyfileobj(source,out,MIB)
+            return restore(scratch/marker_name,root,expected_policy=expected_policy)

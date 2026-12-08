@@ -190,7 +190,7 @@ def profile_basics(http, name, data):
     return "eligible", numeric
 
 
-def interaction_basics(http, name, data, contract):
+def interaction_basics(http, name, data, contract, *, identity=None):
     """Only account identity and activity; never request a MusicBrainz profile."""
     # OR does not gate on live total count. The pinned history provides the
     # authoritative activity/count later; older contracts keep their API gate.
@@ -210,8 +210,17 @@ def interaction_basics(http, name, data, contract):
         data['api_count_gate_semantics'] = 'Observed only; low listen count cannot reject love-only items'
     elif policy.per_user_recording(contract):
         data['api_count_gate_semantics'] = 'Necessary total-count prefilter only; final threshold is per user and canonical recording after cleaning'
-    identity, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method='POST')
-    account = identity.get('user') or {}
+    if identity is not None:
+        if (identity.get('kind')!='publisher_dump_name_id_pair' or not isinstance(identity.get('username'),str)
+                or identity['username'].casefold()!=name.casefold() or type(identity.get('numeric_id')) is not int
+                or identity['numeric_id']<=0 or not isinstance(identity.get('source'),dict)):
+            raise ValueError('Invalid bulk numeric identity evidence')
+        account={'name':identity['username'],'id':identity['numeric_id']};source=identity['source']
+        data['identity_collection']='publisher_dump_name_id_pair'
+    else:
+        result, source = http.cached(f"https://listenbrainz.org/user/{quote(name, safe='')}/stats/", method='POST')
+        account = result.get('user') or {}
+        data['identity_collection']='api_missing_identity'
     if (not isinstance(account.get('name'), str) or account['name'].casefold() != name.casefold()
             or type(account.get('id')) is not int or account['id'] <= 0):
         raise ValueError('Numeric account identity did not match username')
@@ -221,7 +230,7 @@ def interaction_basics(http, name, data, contract):
     return 'eligible', account['id']
 
 
-def modern_profile_basics(http, name, data, contract):
+def modern_profile_basics(http, name, data, contract, *, identity=None):
     """V4 adds public demographics without changing song/activity thresholds."""
     url = 'https://musicbrainz.org/user/' + quote(name, safe='')
     html, source = http.cached(url, text=True, max_bytes=1_000_000)
@@ -249,7 +258,7 @@ def modern_profile_basics(http, name, data, contract):
     if not data['country']:
         data['reason'] = 'country_unresolved'
         return 'ineligible', None
-    status, numeric = interaction_basics(http, name, data, contract)
+    status, numeric = interaction_basics(http, name, data, contract,**({'identity':identity} if identity is not None else {}))
     data.update(demographics_requested=True, gender=data['gender'].casefold())
     return status, numeric
 

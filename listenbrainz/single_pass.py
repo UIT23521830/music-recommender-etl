@@ -14,7 +14,7 @@ import zipfile
 
 import requests
 
-from lb_etl import metadata,policy
+from lb_etl import metadata,policy,bulk as bulk_data
 from lb_etl.dump import pin
 from lb_etl.io import Budget,CapacityError,GIB,MIB,Http,UnexpectedResponse,atomic_json,pause,sha,writer_lock,utcnow,regular_files
 from lb_etl.profiles import valid_id
@@ -86,7 +86,7 @@ class WorkerBudget(Budget):
         super().check(growth);self.cat.budget.check(growth)
 
 
-def prepare(root,store,inputs,*,first_run=False,with_demographics=False):
+def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=False):
     root,store,inputs=(Path(p).resolve() for p in (root,store,inputs))
     if root.parent!=store.parent or root==store:raise ValueError('Use sibling workspace/checkpoints inside one saved Output folder')
     root.parent.mkdir(parents=True,exist_ok=True)
@@ -100,8 +100,19 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False):
                 if p.is_symlink() or '.building-' in str(p) or p.stat().st_size>64*MIB:continue
                 try:
                     m=json.loads(p.read_text(encoding='utf-8'))
-                    if m.get('format')==checkpoint.FORMAT:choices.append((m['created_at_utc'],'single',p,m['lineage']))
+                    if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT):choices.append((m['created_at_utc'],'single',p,m['lineage']))
                 except (KeyError,ValueError,OSError):continue
+            for pattern in ('single-pass-output-*.zip','results*.zip'):
+                for p in origin.rglob(pattern):
+                    if p.is_symlink():continue
+                    try:
+                        with zipfile.ZipFile(p) as archive:
+                            for entry in archive.infolist():
+                                if not entry.filename.endswith('/SINGLE_PASS.json') or entry.file_size>64*MIB:continue
+                                m=json.loads(archive.read(entry.filename))
+                                if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT):
+                                    choices.append((m['created_at_utc'],'single_zip',(p,entry.filename),m['lineage']))
+                    except (KeyError,ValueError,OSError,zipfile.BadZipFile):continue
         for _,kind,p,m in sharded_kaggle.candidates(inputs)+sharded_kaggle.candidates(store):
             choices.append((m['created_at_utc'],kind,p,m['lineage']))
         if len(choices)>256:raise ValueError('Attach only recent checkpoint versions')
@@ -111,9 +122,10 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False):
             for _,kind,p,_ in sorted(choices,key=lambda r:r[0],reverse=True):
                 try:
                     if kind=='single':checkpoint.restore(p,root,expected_policy=expected)
+                    elif kind=='single_zip':checkpoint.restore_zip(p[0],p[1],root,expected_policy=expected)
                     elif kind=='zip':restore_bundle(p,root,expected_policy=expected)
                     else:sharded_kaggle.restore_expanded(p,root,expected)
-                    action='restored_single_pass_checkpoint' if kind=='single' else 'imported_sharded_checkpoint_without_reset'
+                    action='restored_single_pass_checkpoint' if kind in ('single','single_zip') else 'imported_sharded_checkpoint_without_reset'
                     restored=True;break
                 except (OSError,ValueError,sqlite3.Error,zipfile.BadZipFile) as error:
                     print('Invalid checkpoint, trying previous:',type(error).__name__,str(error),flush=True)
@@ -121,10 +133,13 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False):
         elif first_run and not any(inputs.rglob('checkpoint*')) and not any(inputs.rglob('SINGLE_PASS.json')) and not any(inputs.rglob('SHARDED.json')) and not (store.exists() and any(store.iterdir())):
             cohorts.initial_catalog(root,with_demographics);action='initialized_new_single_pass_collection'
         else:raise ValueError('Missing checkpoint: Add Input with migrated sharded ZIP or entire saved single-pass Output; keep FIRST_RUN=False')
-    cat=Catalog(root,max_bytes=checkpoint.WORKSPACE_LIMIT)
+    cat=Catalog(root,max_bytes=checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB)
     try:
         if cat.get('plan')['policy']!=expected:raise ValueError('Checkpoint policy mismatch; no reset')
         history.enable(cat)
+        if bulk:
+            with cat.transaction():cat.set('bulk_first_enabled',True)
+        elif cat.get('bulk_first_enabled'):raise ValueError('Bulk checkpoint requires the bulk Kaggle notebook; no downgrade')
         summary=cat.progress(status='ready',phase='prepared',action=action,execution_engine=history.ENGINE)
         print(json.dumps(summary,ensure_ascii=False),flush=True)
     finally:cat.close()
@@ -139,7 +154,11 @@ def process_job(cat,http,tick):
     if row['status']=='complete':
         with cat.transaction():cat.set('active_job',None)
         return True
-    job=json.loads(row['data']);root=cat.root/'workers'/job['id'];completed=cat.root/'completed'/(job['id']+'.zip')
+    job=json.loads(row['data']);root=cat.root/'workers'/job['id']
+    suffix='.job.bin' if cat.get('bulk_first_enabled') else '.zip'
+    completed=cat.root/'completed'/(job['id']+suffix)
+    legacy=cat.root/'completed'/(job['id']+'.zip')
+    if not completed.exists() and legacy.exists():completed=legacy
     if completed.exists():
         cohorts.verify_completed(completed,job,cat.get('lineage'));cohorts.mark_complete(cat,job,completed)
         if root.exists() and root.resolve().parent==(cat.root/'workers').resolve():shutil.rmtree(root)
@@ -151,11 +170,15 @@ def process_job(cat,http,tick):
     state.progress=progress
     try:
         cohorts.materialize_job(cat,job,state)
+        if job.get('bulk_part_ids'):bulk_data.materialize(cat,job,state)
         state.snapshot('history_import',status='running')
         history.materialize_history(cat,job,state,tick)
+        if cat.get('bulk_first_enabled'):
+            metadata.resolve_local_msids(state)
+            bulk_data.fill_feedback_mapping_gaps(state,http)
         plan=state.get('plan')
         metadata.enrich(state,http,release_limit=plan.get('release_checks',10),wikidata=plan.get('wikidata',False))
-        cohorts.complete_job(cat,job,state)
+        cohorts.complete_job(cat,job,state,archive_suffix=suffix)
     finally:state.close()
     if root.resolve().parent==(cat.root/'workers').resolve() and root.name==job['id']:shutil.rmtree(root)
     cat.view.update(phase='cohort_complete',last_completed_job=job['id'])
@@ -165,16 +188,21 @@ def process_job(cat,http,tick):
 def committed(cat):
     return (cohorts.committed_marker(cat),cat.get('shared_scan:scan_cursor'),cat.get('shared_scan:scan_done'),
             cat.db.execute("SELECT COUNT(*) FROM jobs WHERE status='complete'").fetchone()[0],
-            cat.db.execute('SELECT COUNT(*) FROM shared_responses').fetchone()[0])
+            cat.db.execute('SELECT COUNT(*) FROM shared_responses').fetchone()[0],
+            [tuple(r) for r in cat.db.execute('SELECT id,downloaded,cursor,processed FROM bulk_sources ORDER BY id')])
 
 
 def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_batches=None,
-        checkpoint_seconds=180,progress_seconds=600):
+        checkpoint_seconds=180,progress_seconds=600,bulk=False):
     if stage not in ('auto','users','history','process') or not 0<hours<=10:raise ValueError('Invalid stage/session hours')
     root,store=Path(root).resolve(),Path(store).resolve()
     if root.parent!=store.parent or root==store:raise ValueError('Keep workspace and checkpoints in one saved Output')
     with writer_lock(root/'.runner'):
-        cat=Catalog(root,max_bytes=checkpoint.WORKSPACE_LIMIT);history.enable(cat)
+        cat=Catalog(root,max_bytes=checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB);history.enable(cat)
+        if cat.get('bulk_first_enabled') and not bulk:
+            cat.close();raise ValueError('Use the bulk notebook to resume this checkpoint')
+        if bulk:
+            with cat.transaction():cat.set('bulk_first_enabled',True)
         cat.view.update(status='running')
         deadline=time.monotonic()+hours*3600;saved=printed=0;active_state=None;last_saved=None
         def tick(*args,worker=None,**kw):
@@ -188,6 +216,7 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
             busy=cat.db.in_transaction or active_state is not None and active_state.db.in_transaction
             if not busy and now-saved>=checkpoint_seconds:
                 last_saved=checkpoint.snapshot(cat,store);saved=time.monotonic();cat.view['last_saved_at_utc']=utcnow()
+                if bulk:bulk_data.garbage_collect_sources(cat,store)
             if now-printed>=progress_seconds:
                 view=active_state.view if active_state else {}
                 summary=cat.progress(status=cat.view.get('status','running'),execution_engine=history.ENGINE,
@@ -205,12 +234,15 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
                 active_state=None;tick();marker=committed(cat)
                 try:
                     cat.view.update(status='running',last_error=None)
+                    if bulk and not cat.get('bulk_sources_ready'):
+                        bulk_data.prepare_sources(cat,http,tick)
                     pending=cat.db.execute("SELECT 1 FROM users WHERE status='pending' LIMIT 1").fetchone()
                     if pending:
                         if stage not in ('auto','users'):raise ValueError('Finish pending users first; history universe is not frozen')
                         if max_new_users is not None and users_done>=max_new_users:break
                         cat.view.update(phase='users',last_error=None)
-                        cohorts.collect_user(cat,http,tick);users_done+=1
+                        options=bulk_data.user_options(cat,cat.db.execute("SELECT name FROM users WHERE status='pending' ORDER BY name LIMIT 1").fetchone()[0]) if bulk else {}
+                        cohorts.collect_user(cat,http,tick,**options);users_done+=1
                         if users_done%20==0:cat.seal_jobs(flush=False)
                     elif stage=='users':break
                     elif not cat.get('shared_scan:scan_done'):
@@ -245,7 +277,9 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
         except Exception as error:code=3;problem=f'{type(error).__name__}: {error}'
         finally:
             active_state=None;http.session.close()
-            try:last_saved=checkpoint.snapshot(cat,store)
+            try:
+                last_saved=checkpoint.snapshot(cat,store)
+                if bulk:bulk_data.garbage_collect_sources(cat,store)
             except Exception as error:code=1;problem=(problem or '')+'; checkpoint: '+str(error)
             complete=not cat.db.execute("SELECT 1 FROM users WHERE status='pending' LIMIT 1").fetchone() and bool(cat.get('shared_scan:scan_done')) and not cat.db.execute("SELECT 1 FROM jobs WHERE status!='complete' LIMIT 1").fetchone()
             summary=cat.progress(status='complete' if complete else 'stopped_capacity' if code==4 else 'paused' if code in (0,130) else 'failed',

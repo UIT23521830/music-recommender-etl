@@ -22,7 +22,7 @@ from urllib3.exceptions import HTTPError as UrllibError
 
 MIB = 1024**2
 GIB = 1024**3
-UA = "MusicRecommenderETL/2.0 (https://github.com/UIT23521830; public academic dataset collection)"
+UA = "MusicRecommenderETL/2.7 (https://github.com/UIT23521830; public academic dataset collection)"
 
 
 class CapacityError(RuntimeError):
