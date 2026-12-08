@@ -36,6 +36,14 @@ CREATE INDEX IF NOT EXISTS jobs_status_id ON jobs(status,id);
 CREATE TABLE IF NOT EXISTS assigned(name TEXT PRIMARY KEY COLLATE NOCASE,job_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inventory(offset INTEGER PRIMARY KEY,data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS migration_users(name TEXT PRIMARY KEY,rows INTEGER NOT NULL,logical_sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS history_users(numeric_id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,job_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS history_parts(id TEXT PRIMARY KEY,file TEXT UNIQUE NOT NULL,bytes INTEGER NOT NULL,
+ sha256 TEXT NOT NULL,rows INTEGER NOT NULL,logical_sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS history_jobs(job_id TEXT NOT NULL,part_id TEXT NOT NULL,rows INTEGER NOT NULL,
+ PRIMARY KEY(job_id,part_id));
+CREATE TABLE IF NOT EXISTS history_batches(member INTEGER NOT NULL,row_group INTEGER NOT NULL,batch INTEGER NOT NULL,
+ rows INTEGER NOT NULL,logical_sha256 TEXT NOT NULL,PRIMARY KEY(member,row_group,batch));
+CREATE TABLE IF NOT EXISTS shared_responses(key TEXT PRIMARY KEY,file TEXT UNIQUE NOT NULL,bytes INTEGER NOT NULL,sha256 TEXT NOT NULL);
 '''
 
 
@@ -47,18 +55,18 @@ class ShardBudget(Budget):
     """
     def __init__(self,root,max_bytes,min_free):
         super().__init__(root,max_bytes,min_free);self.immutable={}
-        for folder in ('parts','completed'):
+        for folder in ('parts','completed','history-parts','metadata-parts'):
             p=self.root/folder
             if p.exists():
                 for path,info in regular_files(p):self.immutable[str(Path(path).resolve())]=info.st_size
     def published(self,path):
         p=Path(path).resolve()
-        if p.parent not in (self.root/'parts',self.root/'completed'):raise ValueError('Unexpected immutable publication path')
+        if p.parent not in tuple(self.root/n for n in ('parts','completed','history-parts','metadata-parts')):raise ValueError('Unexpected immutable publication path')
         self.immutable[str(p)]=p.stat().st_size
     def used(self):
         total=sum(self.immutable.values())
         for p in self.root.iterdir():
-            if p.name in ('parts','completed'):continue
+            if p.name in ('parts','completed','history-parts','metadata-parts'):continue
             if p.is_symlink():raise ValueError('Workspace symlink refused')
             if p.is_file():total+=p.stat().st_size
             elif p.is_dir():total+=sum(info.st_size for _,info in regular_files(p))

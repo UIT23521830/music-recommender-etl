@@ -1,27 +1,49 @@
 # Music Recommender ETL
 
-**Bản hiện tại — 2.5.0, chia lô:** feedback được lưu thành part nén bất biến, database điều phối nhỏ giữ cursor/job. Chế độ `auto` xử lý từng cohort lịch sử/metadata và thu thêm user xen kẽ, không chờ hết mọi ứng viên. Giữ nguyên policy v4 love/hate và điều kiện >500 lượt/user–recording, hoạt động >60 ngày trước lọc. [Chuyển checkpoint đầy và chạy tiếp trên Kaggle](docs/SHARDED_KAGGLE.md).
-
-**Checkpoint 2.4 đang đầy:** chuyển đổi có đối chiếu từng cột SQL, raw JSON, nguồn và cursor; giữ ZIP gốc. Không chạy notebook SQLite cũ với checkpoint chia lô. Không khẳng định nguồn toàn cầu vừa mọi quota hoặc có thể tự merge hai VM song song. [Tối ưu API vẫn giữ](docs/API_OPTIMIZATION.md).
-
 [![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
-Pipeline có checkpoint để xây dựng dữ liệu cho hệ khuyến nghị âm nhạc: lịch sử nghe, love/hate, hồ sơ công khai, metadata bản thu và nghệ sĩ. Không lọc quốc gia người dùng hoặc ngôn ngữ bài hát.
+Pipeline có checkpoint để xây dựng dữ liệu hệ khuyến nghị âm nhạc từ ListenBrainz và MusicBrainz.
+Không giới hạn quốc gia/ngôn ngữ. **Bản hiện tại 2.6.0: một lượt quét lịch sử chung**, chia dữ liệu
+lưu và xử lý thành cohort local; không quét nguồn lại cho mỗi lô 20 user.
 
-## Hai bản Kaggle hiện tại
+## Notebook Kaggle hiện tại
 
-| Bản | Nhân khẩu học người nghe | Notebook |
+| Mode | Nhân khẩu học người nghe | Notebook |
 | --- | --- | --- |
-| Không nhân khẩu học | Không đọc/lọc tuổi, giới tính, quốc gia | [Tải notebook](notebooks/music_sharded_without_demographics.ipynb) |
-| Có nhân khẩu học | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Tải notebook](notebooks/music_sharded_with_demographics.ipynb) |
+| interactions | Không đọc/lọc tuổi, giới tính, quốc gia | [Không nhân khẩu](notebooks/music_single_pass_without_demographics.ipynb) |
+| demographic | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Có nhân khẩu](notebooks/music_single_pass_with_demographics.ipynb) |
 
-Cả hai dùng cùng quy tắc: bài dương khi user love **HOẶC** chính user nghe bản thu >500 lần sau mapping/làm sạch; user hoạt động >60 ngày từ toàn lịch sử trước lọc, không yêu cầu >=2 love. Hate của user đạt điều kiện được thêm riêng, không áp ngưỡng >500 cho bài hate. Metadata available giữ null/[] cho descriptor thiếu; recording/nghệ sĩ phải nối được. Không giới hạn ở mẫu 50 user.
+**Chạy tiếp bộ đã thu:** Private Notebook + CPU/None + Internet ON. Add Input private Dataset chứa
+ZIP chia lô 2.5 đã chuyển, hoặc toàn bộ Output single-pass đã lưu của phiên trước. Giữ FIRST_RUN=False,
+đúng mode, STAGE='auto', rồi Save Version → Save & Run All. [Hướng dẫn từng bước](docs/SINGLE_PASS_KAGGLE.md).
 
-**Chạy tiếp bộ đã chuyển:** tạo private Dataset từ `sharded-checkpoint-....zip` mới nhất → Add Input → giữ `FIRST_RUN=False`, `STAGE='auto'` → Save & Run All. CPU + Internet + Notebook Private. Các lần sau dùng ZIP chia lô mới nhất từ Output đã lưu thành công; giữ nguyên lineage/mode. [Hướng dẫn từng bước](docs/SHARDED_KAGGLE.md).
+Luồng: **thu nốt user → cố định tập user/nguồn → quét lịch sử chung → xử lý cohort local → metadata/export**.
+Feedback và cursor cũ được giữ, không thu lại user đã xong. Các HTTP range/buffer chưa commit có thể
+đọc lại khi retry/resume; không hứa mỗi byte mạng đúng một lần. Không tự merge hai VM chạy song song.
 
-Checkpoint khoảng 3 phút, log 10 phút; một phiên tối đa 10 giờ. Mỗi ZIP tự chứa control, parts, completed jobs và worker dở. Chỉ Output/version đã lưu thành công là bền vững. Workspace 12 GiB, coordinator 512 MiB, một worker SQLite 2 GiB, ZIP checkpoint 5 GiB, dự trữ 5 GiB; lô/user hoặc tổng bộ quá lớn vẫn có thể cần backend lớn hơn. Không cắt lịch sử để ép ngưỡng đạt hoặc xóa dữ liệu gốc.
+Quy tắc dương giữ nguyên policy v4: user love score=1 **HOẶC** chính user nghe recording >500 lần
+sau làm sạch/mapping, có cờ love/frequent/both. Hoạt động user >60 ngày từ toàn lịch sử nguồn ghim
+trước lọc bài. Không yêu cầu tổng user >500 hoặc >=2 love. Hate score=-1 thêm riêng, không áp >500.
+Recording/nghệ sĩ phải nối được; metadata available giữ null/[] và trạng thái khi descriptor thiếu.
 
-Notebook v4 cũ và notebook chia lô dùng transport khác nhau; source policy v4 giữ nguyên. Notebook cũ còn trong repo để tương thích checkpoint trước đó, không dùng để resume bộ chia lô.
+Checkpoint khoảng 3 phút sau lần lưu trước cộng thời gian backup; log 10 phút; phiên chủ động 10 giờ.
+Immutable feedback/history/metadata ở Output và được các manifest dùng chung: không ZIP lại toàn bộ
+lịch sử mỗi lần lưu. Các phiên sau gắn **toàn bộ Output** qua Add Input; một JSON/backup riêng không đủ.
+Chỉ Output/version nền tảng đã lưu thành công là bền vững khi VM bị xóa.
+
+Workspace 14 GiB, tổng Output 18 GiB, worker SQLite 6 GiB/state 8 GiB, dự trữ ổ 5 GiB, coordinator
+512 MiB; chạm ngưỡng dừng có trạng thái. Không tải full TAR về ổ, không cắt lịch sử làm sai ngưỡng,
+không xóa raw đã thu để ép vừa quota. Toàn bộ lịch sử gần 30.000 user có thể cần backend lớn hơn.
+
+## Tương thích checkpoint cũ
+
+Checkpoint chia lô 2.5 được nhập nguyên feedback/cursor, completed archive và worker dở; giữ nguyên
+policy/mode/lineage. Notebook single-pass mới dùng directory snapshot trên Output. Không chạy lại
+notebook chia lô v5/v4 với checkpoint single-pass.
+
+Checkpoint SQLite 2.4 đang đầy cần [chuyển đổi sang part chia lô](docs/SHARDED_KAGGLE.md) trước.
+Các notebook và hướng dẫn cũ được giữ để phục hồi nguồn cũ; không phải lựa chọn mặc định cho bộ mới.
+[Tối ưu API](docs/API_OPTIMIZATION.md) và các quy tắc mapping/dữ liệu vẫn được giữ.
 
 ## Cấu trúc
 
@@ -32,7 +54,8 @@ listenbrainz/
   cloud.py             # Điều phối phiên và backup/restore
   colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   kaggle_ui.py         # Khôi phục Input và đóng gói Output cho batch Kaggle
-  sharded_pipeline.py # Runner chia lô: thu user, quét lịch sử, metadata và export
+  single_pass.py      # Runner hiện tại: user -> quét chung -> xử lý local
+  sharded_pipeline.py # Runner chia lô 2.5, tương thích nguồn cũ
   sharded_kaggle.py    # Import/restore transport chia lô trên Kaggle
   kaggle_workflow.py   # Transport SQLite v4 trước chia lô
   interactions_ui.py   # Tương thích checkpoint interactions trước v4
@@ -46,7 +69,7 @@ listenbrainz/
 
 ## Checkpoint và notebook trước v4
 
-[Hướng dẫn chuyển checkpoint cũ](docs/KAGGLE.md) chỉ áp dụng cho notebook/checkpoint trước v4. Chọn hai notebook trong bảng trên khi bắt đầu bộ mới có love/hate. Không trộn checkpoint giữa hai mode hoặc giữa các policy.
+[Hướng dẫn chuyển checkpoint cũ](docs/KAGGLE.md) chỉ áp dụng cho notebook/checkpoint trước v4. Chọn notebook single-pass trong bảng trên cho bộ mới có love/hate. Không trộn checkpoint giữa hai mode hoặc giữa các policy.
 
 ## Colab và checkpoint trước v4
 
@@ -58,21 +81,22 @@ Chọn CPU, bấm **Runtime → Run all**, cấp quyền Drive và lần đầu 
 
 ```mermaid
 flowchart LR
-  F[Feedback dump công khai] --> P[Identity + love/hate; tùy chọn nhân khẩu]
-  P --> S[Quét Spark TAR qua HTTP Range]
-  S --> D[(SQLite và cursor giao dịch)]
-  D --> M[MusicBrainz metadata và kiểm tra mapping]
-  M --> E[JSONL và manifest SHA-256]
-  D --> B[Online backup, gzip, Drive riêng]
-  B --> D
+  F[Feedback và user còn chờ] --> U[Cố định tập user và nguồn]
+  U --> S[Một cursor quét Spark TAR qua HTTP Range]
+  S --> H[Immutable history Parquet Zstd]
+  H --> W[Cohort local và event dedup]
+  W --> M[MusicBrainz mapping và metadata cache chung]
+  M --> E[JSONL + raw SQLite + manifest từng cohort]
+  H --> B[Output snapshot: coordinator và worker backup]
+  B --> S
 ```
 
 - Snapshot nguồn được ghim bằng URL, kích thước và ETag/Last-Modified. Không tải full TAR khoảng 245 GiB về ổ.
 - Batches và cursor được commit cùng transaction; có khóa chống trùng sự kiện và một writer cho mỗi state local.
 - Trang xác minh MusicBrainz HTTP 200 được giữ là lỗi truy cập tạm thời, không coi user thiếu dữ liệu. Có nghỉ trước khi thử lại và không giải bước xác minh.
 - Metadata thiếu hoặc mapping mâu thuẫn có trạng thái rõ ràng; không tự bịa tuổi, thể loại hay ngày phát hành.
-- State mặc định tối đa 4 GiB; SQLite 2 GiB; dự trữ ổ local 5 GiB; cache API 128 MiB, dọn phản hồi có thời gian file cũ nhất trước. Chạm ngưỡng sẽ dừng có checkpoint. Không cam kết toàn bộ nguồn vừa trong hạn mức này.
-- Backup online giữ các bảng dữ liệu, cursor và provenance, bỏ cache và export suy ra. Nén local, copy `.part` rồi đọc lại kiểm tra SHA-256 trước khi công bố trên Drive. Restore thử bản trước nếu bản mới hỏng và không ghi đè database đã tồn tại. Mất VM chỉ khôi phục được bản đã lưu thành công gần nhất. Export được sinh lại từ database sau restore và tự kiểm tra/copy lên Drive khi hoàn thành.
+- Runner SQLite/Colab cũ: state mặc định tối đa 4 GiB; SQLite 2 GiB; dự trữ ổ local 5 GiB; cache API 128 MiB, dọn phản hồi có thời gian file cũ nhất trước. Chạm ngưỡng sẽ dừng có checkpoint. Không cam kết toàn bộ nguồn vừa trong hạn mức này.
+- Runner SQLite/Colab cũ: backup online giữ các bảng dữ liệu, cursor và provenance, bỏ cache và export suy ra. Nén local, copy `.part` rồi đọc lại kiểm tra SHA-256 trước khi công bố trên Drive. Restore thử bản trước nếu bản mới hỏng và không ghi đè database đã tồn tại. Mất VM chỉ khôi phục được bản đã lưu thành công gần nhất. Export được sinh lại từ database sau restore và tự kiểm tra/copy lên Drive khi hoàn thành.
 
 ## Chạy local
 

@@ -265,6 +265,9 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,chec
     if stage not in ('auto','users','process') or not 0<hours<=10:raise ValueError('Invalid stage/session duration')
     with writer_lock(root/'.runner'):
         cat=Catalog(root);deadline=time.monotonic()+hours*3600
+        if cat.get('execution_engine') == 'single-pass/v1':
+            cat.close()
+            raise ValueError('Single-pass checkpoint requires the single-pass notebook; no cohort rescan allowed')
         saved=0;printed=0;active_state=None;last_saved=None
         def tick(*args,worker=None,force_progress=False,**kwargs):
             nonlocal saved,printed,active_state,last_saved

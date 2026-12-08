@@ -90,16 +90,17 @@ def commit_batch(state, member, group, batch_no, rows, users, next_cursor, *, so
         state.set("scan_cursor", next_cursor)
 
 
-def scan(state, http, source, max_batches=None, max_members=None, max_row_group_mib=512, *, inventory=None):
+def scan(state, http, source, max_batches=None, max_members=None, max_row_group_mib=512, *, inventory=None, history_sink=None):
     if state.get("scan_done"):
         return True
-    users = {r["numeric_id"]: r["name"] for r in state.db.execute("SELECT name,numeric_id FROM users WHERE status='eligible'")}
+    users = history_sink.users if history_sink else {r["numeric_id"]: r["name"] for r in state.db.execute("SELECT name,numeric_id FROM users WHERE status='eligible'")}
     sorted_ids = sorted(users)
     user_ids = pa.array(sorted_ids, type=pa.int64())
     state.snapshot("listens", status="running", source_url=source["url"], archive_bytes=source["bytes"])
     new_mode, last_stats = interactions(state), time.monotonic()
-    with state.transaction(8 * MIB):
-        state.db.execute("INSERT OR IGNORE INTO recordings(mbid) SELECT DISTINCT recording_mbid FROM feedback JOIN users USING(name) WHERE users.status='eligible' AND recording_mbid IS NOT NULL")
+    if history_sink is None:
+        with state.transaction(8 * MIB):
+            state.db.execute("INSERT OR IGNORE INTO recordings(mbid) SELECT DISTINCT recording_mbid FROM feedback JOIN users USING(name) WHERE users.status='eligible' AND recording_mbid IS NOT NULL")
     cursor = state.get("scan_cursor", {"tar_offset": 0, "group": 0, "batch": 0})
     batches, members = 0, 0
     while cursor["tar_offset"] < source["bytes"]:
@@ -159,8 +160,9 @@ def scan(state, http, source, max_batches=None, max_members=None, max_row_group_
                             continue
                         cursor = {"tar_offset": member["header_offset"], "group": group, "batch": batch_no + 1}
                         rows, offsets = candidate_rows(batch, user_ids)
-                        commit_batch(state, member, group, batch_no, rows, users, cursor,
-                                     source_rows=batch.num_rows, row_offsets=offsets)
+                        commit = history_sink.commit_batch if history_sink else commit_batch
+                        commit(state, member, group, batch_no, rows, users, cursor,
+                               source_rows=batch.num_rows, row_offsets=offsets)
                         batches += 1
                         fields = {'current_member': member['name'], 'current_row_group': group,
                                   'row_groups_total': parquet.metadata.num_row_groups, 'current_batch': batch_no,

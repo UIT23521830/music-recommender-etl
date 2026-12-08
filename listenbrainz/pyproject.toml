@@ -22,7 +22,7 @@ listenbrainz-etl = "pipeline:main"
 listenbrainz-cloud = "cloud:main"
 
 [tool.setuptools]
-py-modules = ["pipeline", "cloud", "colab_ui", "kaggle_ui", "interactions_ui", "kaggle_workflow", "sharded_pipeline", "sharded_kaggle"]
+py-modules = ["pipeline", "cloud", "colab_ui", "kaggle_ui", "interactions_ui", "kaggle_workflow", "sharded_pipeline", "sharded_kaggle", "single_pass"]
 
 [tool.setuptools.packages.find]
 where = ["."]
