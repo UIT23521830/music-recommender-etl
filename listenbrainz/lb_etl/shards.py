@@ -139,7 +139,9 @@ class Catalog:
                             zipped.write(b);logical.update(b);loves+=row[4]==1;hates+=row[4]==-1
                     f.flush();os.fsync(f.fileno())
                 item_id=sha((name+'|'+logical.hexdigest()).encode())
-                target=directory/(item_id+'.jsonl.gz')
+                # Opaque extension prevents Kaggle recursively expanding gzip.
+                # The payload encoding is still gzip JSONL.
+                target=directory/(item_id+'.feedback.bin')
                 actual=digest(temp)
                 if target.exists():
                     # Gzip bytes can differ across platforms/zlib versions.
@@ -335,7 +337,7 @@ def snapshot(cat,store,*,active_database=None):
                     if shutil.disk_usage(store).free<size+5*GIB:raise ValueError('Checkpoint reserve reached; prior ZIP retained')
                     expected[name]={'bytes':size,'sha256':digest(p)}
                     # Already-compressed immutable parts/results must not inflate.
-                    z.write(p,arcname=name,compress_type=zipfile.ZIP_STORED if name.endswith(('.gz','.zip')) else zipfile.ZIP_DEFLATED)
+                    z.write(p,arcname=name,compress_type=zipfile.ZIP_STORED if name.endswith(('.gz','.zip','.bin')) else zipfile.ZIP_DEFLATED)
                 manifest={'format':FORMAT,'created_at_utc':utcnow(),'lineage':lineage,'files':expected}
                 z.writestr('SHARDED.json',json.dumps(manifest,ensure_ascii=False,indent=2))
             verify_bundle(partial)

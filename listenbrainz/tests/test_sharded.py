@@ -330,7 +330,7 @@ class ShardedTests(Isolated):
         with mock.patch.object(Catalog,'write_parts',new=fail_second):
             with self.assertRaises(KeyboardInterrupt):migrate_database(self.root/'state.sqlite3',dest,source_marker={'id':'same-source'})
         stage=next(self.space.glob('.migrating-*'))
-        originals={p.name:p.read_bytes() for p in (stage/'parts').glob('*.gz')}
+        originals={p.name:p.read_bytes() for p in (stage/'parts').glob('*.bin')}
         report=migrate_database(self.root/'state.sqlite3',dest,source_marker={'id':'same-source'},resume_stage=stage)
         self.assertEqual(report['source_feedback_rows'],3)
         self.assertEqual(report['target_feedback_rows'],3)

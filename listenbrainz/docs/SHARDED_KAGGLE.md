@@ -15,7 +15,7 @@ Không đưa checkpoint, file parts, username hoặc dữ liệu người nghe v
 
 ```text
 control.sqlite3          danh sách user, nguồn ghim, cursor trang, job và chỉ mục dump
-parts/<hash>.jsonl.gz     feedback gốc, bất biến, có hash và chủ sở hữu
+parts/<hash>.feedback.bin feedback JSONL nén gzip, bất biến, có hash và chủ sở hữu
 workers/<job>/           một lô đang xử lý: feedback → lịch sử → metadata → export
 completed/<job>.zip      kết quả lô + raw SQLite để lọc lại
 ```
@@ -23,6 +23,7 @@ completed/<job>.zip      kết quả lô + raw SQLite để lọc lại
 Feedback không còn dồn toàn bộ vào một SQLite. Mỗi part tối đa khoảng 16 MiB giải nén;
 một lô thường tối đa 20 user hoặc 32 MiB feedback thô (một user lớn vẫn được giữ nguyên trong
 lô riêng, nhiều part). Coordinator có giới hạn 512 MiB; không chứa toàn bộ raw feedback.
+Đuôi .bin giữ Kaggle không tự giải nén từng gzip và đổi tên part; không đổi tên part khi upload.
 Các cột SQL gốc, chuỗi JSON/provenance và cursor được chuyển nguyên giá trị, không đoán metadata.
 
 `auto` xử lý một lô đã sẵn sàng, thu tối đa 20 ứng viên mới, niêm phong lô tiếp, lặp lại. Không
