@@ -166,6 +166,10 @@ class Catalog:
                 # Opaque extension prevents Kaggle recursively expanding gzip.
                 # The payload encoding is still gzip JSONL.
                 target=directory/(item_id+'.feedback.bin')
+                prior=self.db.execute('SELECT file,sha256 FROM parts WHERE id=?',(item_id,)).fetchone()
+                if prior:
+                    from .shared_history import authenticated
+                    target=authenticated(self,prior['file'],prior['sha256'])
                 actual=digest(temp)
                 if target.exists():
                     # Gzip bytes can differ across platforms/zlib versions.
@@ -174,7 +178,7 @@ class Catalog:
                     actual=digest(target)
                     temp.unlink()
                 else:os.replace(temp,target)
-                if isinstance(self.budget,ShardBudget):self.budget.published(target)
+                if isinstance(self.budget,ShardBudget) and target.is_relative_to(self.root):self.budget.published(target)
                 # Verify the logical rows before the part can become referenced.
                 check=hashlib.sha256();n=0
                 with gzip.open(target,'rb') as f:
@@ -182,7 +186,7 @@ class Catalog:
                         row=json.loads(b);assert row[0].casefold()==name.casefold() and len(row)==7
                         check.update(b);n+=1
                 assert check.hexdigest()==logical.hexdigest() and n==len(chunk)
-                pending.append({'id':item_id,'file':target.relative_to(self.root).as_posix(),
+                pending.append({'id':item_id,'file':prior['file'] if prior else target.relative_to(self.root).as_posix(),
                                 'user_name':name,'bytes':target.stat().st_size,'raw_bytes':raw,
                                 'rows':n,'sha256':actual,'logical_sha256':logical.hexdigest(),
                                 'loves':loves,'hates':hates})
@@ -230,7 +234,8 @@ class Catalog:
         if flush or len(group)>=max_users or size>=max_raw:seal()
 
     def iter_part(self,p):
-        path=self.root/str(safe_relative(p['file']))
+        from .shared_history import authenticated
+        path=authenticated(self,p['file'],p['sha256'])
         if path.stat().st_size!=p['bytes'] or digest(path)!=p['sha256']:raise ValueError('Part checksum mismatch')
         n=0;h=hashlib.sha256()
         with gzip.open(path,'rb') as f:

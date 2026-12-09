@@ -182,6 +182,9 @@ def verify_completed(path,job,lineage):
         expected['README.md']={k:m['documentation'][k] for k in ('sha256','bytes')}
         if set(m['files'])!={n+'.jsonl' for n in HATE_TABLES}:raise ValueError('Incomplete completed dataset')
         wanted={'JOB.json','raw/state.sqlite3','dataset/manifest.json'}|{'dataset/'+n for n in expected}
+        retained=info.get('retained_evidence_files',{})
+        if retained and set(retained)!={'raw/README.md','raw/RETENTION.json'}:raise ValueError('Unexpected retained evidence inventory')
+        wanted.update(retained)
         if set(z.namelist())!=wanted or len(z.namelist())!=len(wanted):raise ValueError('Completed archive inventory mismatch')
         for name,f in expected.items():
             h=hashlib.sha256();count=0
@@ -192,6 +195,10 @@ def verify_completed(path,job,lineage):
         with z.open('raw/state.sqlite3') as f:
             for b in iter(lambda:f.read(MIB),b''):h.update(b)
         if h.hexdigest()!=info['raw_database_sha256']:raise ValueError('Completed raw database checksum mismatch')
+        for name,entry in retained.items():
+            if z.getinfo(name).file_size>16*MIB:raise ValueError('Retained evidence document too large')
+            body=z.read(name)
+            if len(body)!=entry['bytes'] or sha(body)!=entry['sha256']:raise ValueError('Retained evidence checksum mismatch')
         return m
 
 
@@ -216,8 +223,15 @@ def complete_job(cat,job,state,*,archive_suffix='.zip'):
             z.write(state.root/'state.sqlite3',arcname='raw/state.sqlite3')
             for p in source.iterdir():
                 if p.is_file():z.write(p,arcname='dataset/'+p.name)
+            retained={}
+            if state.get('retain_incomplete'):
+                from lb_etl.retention import README,inventory
+                for name,body in {'raw/README.md':README.encode('utf-8'),
+                                  'raw/RETENTION.json':json.dumps(inventory(state),ensure_ascii=False,indent=2).encode('utf-8')}.items():
+                    z.writestr(name,body);retained[name]={'bytes':len(body),'sha256':sha(body)}
             z.writestr('JOB.json',json.dumps({'job':job,'lineage':cat.get('lineage'),
                         'users_qualified':manifest['users_qualified'],'raw_database_sha256':digest(state.root/'state.sqlite3'),
+                        'retained_evidence_files':retained,
                         'dataset_complete_scope':'This cohort only; see coordinator for global completion'},ensure_ascii=False))
         verify_completed(partial,job,cat.get('lineage'))
         if final.exists():raise ValueError('Existing completed archive was not recovered; no overwrite')

@@ -20,6 +20,7 @@ from lb_etl.io import Budget,CapacityError,GIB,MIB,Http,UnexpectedResponse,atomi
 from lb_etl.profiles import valid_id
 from lb_etl.shards import Catalog,digest,restore_bundle
 from lb_etl import shared_history as history,single_checkpoint as checkpoint
+from lb_etl import segmented
 from lb_etl.state import State
 import sharded_pipeline as cohorts
 import sharded_kaggle
@@ -86,7 +87,7 @@ class WorkerBudget(Budget):
         super().check(growth);self.cat.budget.check(growth)
 
 
-def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=False):
+def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=False,partitioned=False):
     root,store,inputs=(Path(p).resolve() for p in (root,store,inputs))
     if root.parent!=store.parent or root==store:raise ValueError('Use sibling workspace/checkpoints inside one saved Output folder')
     root.parent.mkdir(parents=True,exist_ok=True)
@@ -100,7 +101,7 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
                 if p.is_symlink() or '.building-' in str(p) or p.stat().st_size>64*MIB:continue
                 try:
                     m=json.loads(p.read_text(encoding='utf-8'))
-                    if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT):choices.append((m['created_at_utc'],'single',p,m['lineage']))
+                    if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT,segmented.FORMAT):choices.append((m['created_at_utc'],'segmented' if m['format']==segmented.FORMAT else 'single',p,m['lineage']))
                 except (KeyError,ValueError,OSError):continue
             for pattern in ('single-pass-output-*.zip','results*.zip'):
                 for p in origin.rglob(pattern):
@@ -121,26 +122,42 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
             restored=False
             for _,kind,p,_ in sorted(choices,key=lambda r:r[0],reverse=True):
                 try:
-                    if kind=='single':checkpoint.restore(p,root,expected_policy=expected)
+                    if kind=='segmented' and not partitioned:raise ValueError('Use the segmented v3 notebook; no downgrade')
+                    if kind=='segmented' or kind=='single' and partitioned:segmented.restore(p,root,inputs,expected_policy=expected)
+                    elif kind=='single':checkpoint.restore(p,root,expected_policy=expected)
                     elif kind=='single_zip':checkpoint.restore_zip(p[0],p[1],root,expected_policy=expected)
                     elif kind=='zip':restore_bundle(p,root,expected_policy=expected)
                     else:sharded_kaggle.restore_expanded(p,root,expected)
-                    action='restored_single_pass_checkpoint' if kind in ('single','single_zip') else 'imported_sharded_checkpoint_without_reset'
+                    action='restored_segmented_checkpoint' if partitioned and kind in ('single','segmented') else 'restored_single_pass_checkpoint' if kind in ('single','single_zip') else 'imported_sharded_checkpoint_without_reset'
                     restored=True;break
                 except (OSError,ValueError,sqlite3.Error,zipfile.BadZipFile) as error:
+                    if kind=='segmented' or partitioned:raise ValueError('Latest checkpoint unavailable; attach all required Outputs; refusing rollback: '+str(error)) from error
                     print('Invalid checkpoint, trying previous:',type(error).__name__,str(error),flush=True)
             if not restored:raise ValueError('No valid checkpoint restored; Inputs retained, collection not restarted')
         elif first_run and not any(inputs.rglob('checkpoint*')) and not any(inputs.rglob('SINGLE_PASS.json')) and not any(inputs.rglob('SHARDED.json')) and not (store.exists() and any(store.iterdir())):
             cohorts.initial_catalog(root,with_demographics);action='initialized_new_single_pass_collection'
         else:raise ValueError('Missing checkpoint: Add Input with migrated sharded ZIP or entire saved single-pass Output; keep FIRST_RUN=False')
-    cat=Catalog(root,max_bytes=checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB)
+    cat=Catalog(root,max_bytes=segmented.WORKSPACE_LIMIT if partitioned else checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB)
     try:
         if cat.get('plan')['policy']!=expected:raise ValueError('Checkpoint policy mismatch; no reset')
         history.enable(cat)
+        if partitioned:
+            with cat.transaction():
+                cat.set('storage_layout',segmented.STORAGE);cat.set('retain_incomplete',True)
+        elif cat.get('storage_layout')==segmented.STORAGE:raise ValueError('Use the segmented v3 notebook; no downgrade')
         if bulk:
             with cat.transaction():cat.set('bulk_first_enabled',True)
         elif cat.get('bulk_first_enabled'):raise ValueError('Bulk checkpoint requires the bulk Kaggle notebook; no downgrade')
-        summary=cat.progress(status='ready',phase='prepared',action=action,execution_engine=history.ENGINE)
+        if partitioned:
+            for relative,expected_hash in checkpoint.references(cat.db).items():
+                history.authenticated(cat,relative,expected_hash)
+            source=cat.get('history_source') or cat.get('plan')['sources'].get('listens') or {}
+            cursor=cat.get('shared_scan:scan_cursor') or {}
+            cat.view.update(history_observations=cat.get('shared_scan:listens_stored_count',0),
+                global_scan_done=cat.get('shared_scan:scan_done',False),
+                global_scan_percent=100 if cat.get('shared_scan:scan_done') else 100*cursor.get('tar_offset',0)/source['bytes'] if source.get('bytes') else 0)
+        summary=cat.progress(status='ready',phase='prepared',action=action,execution_engine=history.ENGINE,
+            **(segmented.usage(cat) if partitioned else {}))
         print(json.dumps(summary,ensure_ascii=False),flush=True)
     finally:cat.close()
     return summary
@@ -159,8 +176,19 @@ def process_job(cat,http,tick):
     completed=cat.root/'completed'/(job['id']+suffix)
     legacy=cat.root/'completed'/(job['id']+'.zip')
     if not completed.exists() and legacy.exists():completed=legacy
+    mounts=getattr(cat,'_input_mounts',None)
+    if mounts is None and (cat.root/segmented.MOUNTS).exists():
+        mounts=json.loads((cat.root/segmented.MOUNTS).read_text(encoding='utf-8'));cat._input_mounts=mounts
+    for candidate_suffix in ('.job.bin','.zip'):
+        relative='completed/'+job['id']+candidate_suffix
+        if not completed.exists() and relative in (mounts or {}).get('files',{}):
+            info=mounts['files'][relative];completed=history.authenticated(cat,relative,info['sha256'])
     if completed.exists():
-        cohorts.verify_completed(completed,job,cat.get('lineage'));cohorts.mark_complete(cat,job,completed)
+        cohorts.verify_completed(completed,job,cat.get('lineage'))
+        relative='completed/'+completed.name
+        with cat.transaction():
+            cat.db.execute("UPDATE jobs SET status='complete',completed_file=?,completed_sha256=? WHERE id=?",(relative,digest(completed),job['id']))
+            cat.set('active_job',None)
         if root.exists() and root.resolve().parent==(cat.root/'workers').resolve():shutil.rmtree(root)
         return True
     with cat.transaction():cat.set('active_job',job['id'])
@@ -170,6 +198,8 @@ def process_job(cat,http,tick):
     state.progress=progress
     try:
         cohorts.materialize_job(cat,job,state)
+        if cat.get('retain_incomplete'):
+            with state.transaction():state.set('retain_incomplete',True)
         if job.get('bulk_part_ids'):bulk_data.materialize(cat,job,state)
         state.snapshot('history_import',status='running')
         history.materialize_history(cat,job,state,tick)
@@ -193,12 +223,14 @@ def committed(cat):
 
 
 def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_batches=None,
-        checkpoint_seconds=180,progress_seconds=600,bulk=False):
+        checkpoint_seconds=180,progress_seconds=600,bulk=False,partitioned=False):
     if stage not in ('auto','users','history','process') or not 0<hours<=10:raise ValueError('Invalid stage/session hours')
     root,store=Path(root).resolve(),Path(store).resolve()
     if root.parent!=store.parent or root==store:raise ValueError('Keep workspace and checkpoints in one saved Output')
     with writer_lock(root/'.runner'):
-        cat=Catalog(root,max_bytes=checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB);history.enable(cat)
+        cat=Catalog(root,max_bytes=segmented.WORKSPACE_LIMIT if partitioned else checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB);history.enable(cat)
+        if bool(cat.get('storage_layout')==segmented.STORAGE)!=bool(partitioned):
+            cat.close();raise ValueError('Storage layout mismatch; use matching notebook, no reset')
         if cat.get('bulk_first_enabled') and not bulk:
             cat.close();raise ValueError('Use the bulk notebook to resume this checkpoint')
         if bulk:
@@ -217,6 +249,9 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
             if not busy and now-saved>=checkpoint_seconds:
                 last_saved=checkpoint.snapshot(cat,store);saved=time.monotonic();cat.view['last_saved_at_utc']=utcnow()
                 if bulk:bulk_data.garbage_collect_sources(cat,store)
+            if partitioned and not busy and segmented.stop_for_rollover(cat):
+                cat.view['rollover_required']=True
+                raise cohorts.SessionLimit('Save this Output and attach all dependent Outputs to the next session')
             if now-printed>=progress_seconds:
                 view=active_state.view if active_state else {}
                 summary=cat.progress(status=cat.view.get('status','running'),execution_engine=history.ENGINE,
@@ -227,6 +262,7 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
                     worker_phase=view.get('phase'),worker_listens=view.get('listens_stored'),
                     recordings_checked=view.get('recordings_checked'),artists_checked=view.get('artists_checked'),
                     last_saved_manifest=str(last_saved.relative_to(store.parent)) if last_saved else None)
+                if partitioned:summary.update(segmented.usage(cat));atomic_json(cat.root/'progress.json',summary)
                 print(json.dumps(summary,ensure_ascii=False),flush=True);printed=time.monotonic()
         http=MetadataHttp(cat,lambda **kw:tick());users_done=jobs_done=stalled=0;code=0;problem=None
         try:
@@ -282,12 +318,13 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
                 if bulk:bulk_data.garbage_collect_sources(cat,store)
             except Exception as error:code=1;problem=(problem or '')+'; checkpoint: '+str(error)
             complete=not cat.db.execute("SELECT 1 FROM users WHERE status='pending' LIMIT 1").fetchone() and bool(cat.get('shared_scan:scan_done')) and not cat.db.execute("SELECT 1 FROM jobs WHERE status!='complete' LIMIT 1").fetchone()
-            summary=cat.progress(status='complete' if complete else 'stopped_capacity' if code==4 else 'paused' if code in (0,130) else 'failed',
+            summary=cat.progress(status='failed' if code not in (0,130,4) else 'complete' if complete else 'rollover_required' if cat.view.get('rollover_required') else 'stopped_capacity' if code==4 else 'paused',
                 time_vn=datetime.now(timezone(timedelta(hours=7))).strftime('%d/%m %H:%M:%S'),
                 execution_engine=history.ENGINE,global_scan_done=cat.get('shared_scan:scan_done',False),
                 history_observations=cat.get('shared_scan:listens_stored_count',0),dataset_complete=complete,exit_code=code,
                 last_error=problem,last_saved_manifest=str(last_saved.relative_to(store.parent)) if last_saved else None,
                 new_users_this_session=users_done,jobs_completed_this_session=jobs_done)
+            if partitioned:summary.update(segmented.usage(cat))
             atomic_json(store/'SINGLE_PASS_SESSION.json',summary)
             print(json.dumps(summary,ensure_ascii=False),flush=True);cat.close()
         return code

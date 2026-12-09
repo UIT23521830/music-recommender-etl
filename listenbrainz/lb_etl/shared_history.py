@@ -56,8 +56,9 @@ def freeze_users(cat):
 
 def authenticated(cat,relative,expected):
     """Hash once per unchanged immutable file per runner, not per cohort."""
-    path=cat.root/str(safe_relative(relative));info=path.stat()
-    key=(relative,info.st_size,info.st_mtime_ns)
+    from .segmented import resolve
+    path=resolve(cat,relative,expected);info=path.stat()
+    key=(str(path),relative,info.st_size,info.st_mtime_ns)
     cache=getattr(cat,'_immutable_verified',None)
     if cache is None:cache=cat._immutable_verified={}
     if cache.get(key)!=expected:

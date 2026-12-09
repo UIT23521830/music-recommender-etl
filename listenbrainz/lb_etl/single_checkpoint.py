@@ -58,6 +58,9 @@ def gzip_database(source,target):
 
 
 def snapshot(cat,store,*,active_database=None):
+    from . import segmented
+    if cat.get('storage_layout')==segmented.STORAGE:
+        return segmented.snapshot(cat,store,active_database=active_database)
     store=Path(store).resolve();base=store.parent
     if cat.root.parent!=base or cat.root==store:raise ValueError('Workspace and checkpoint directory must be siblings inside one saved Output')
     store.mkdir(parents=True,exist_ok=True)

@@ -3,20 +3,21 @@
 [![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
 Pipeline có checkpoint để xây dựng dữ liệu hệ khuyến nghị từ ListenBrainz và MusicBrainz.
-**Bản hiện tại 2.7.0: user/feedback từ dump, API bổ sung phần thiếu, một lượt quét lịch sử chung.**
+**Bản hiện tại 2.8.0: một lượt quét chung, lưu nhiều Output, giữ dữ liệu thiếu để lọc cuối.**
 Không giới hạn quốc gia/ngôn ngữ; không tạo lịch sử, nhãn hoặc metadata giả.
 
 ## Notebook Kaggle hiện tại
 
 | Mode | Nhân khẩu học người nghe | Notebook |
 | --- | --- | --- |
-| interactions | Không đọc/lọc tuổi, giới tính, quốc gia | [Không nhân khẩu](notebooks/music_bulk_without_demographics.ipynb) |
-| demographic | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Có nhân khẩu](notebooks/music_bulk_with_demographics.ipynb) |
+| interactions | Không đọc/lọc tuổi, giới tính, quốc gia | [Không nhân khẩu](notebooks/music_segmented_without_demographics.ipynb) |
+| demographic | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Có nhân khẩu](notebooks/music_segmented_with_demographics.ipynb) |
 
-**Chạy tiếp:** Private Notebook + CPU/None + Internet ON. Add Input ZIP bootstrap bulk đã chuẩn bị,
-hoặc **toàn bộ Output mới nhất** của bộ đang chạy; sharded ZIP 2.5 và single-pass 2.6 cũng được nhận.
+**Chạy tiếp:** Private Notebook + CPU/None + Internet ON. Lần chuyển từ 2.7: Add Input **toàn bộ
+Output mới nhất đã lưu**. Phiên sau giữ các Output trước chứa payload và thêm phần mới nhất;
+không copy dữ liệu cũ vào ổ ghi. Dùng notebook riêng cho mỗi phần để giữ các nguồn Input độc lập.
 Giữ FIRST_RUN=False, đúng mode, STAGE='auto', Save Version → Save & Run All.
-[Hướng dẫn từng bước](docs/BULK_KAGGLE.md). Không quay về bootstrap 6.759 user nếu đã có
+[Hướng dẫn từng bước](docs/SEGMENTED_KAGGLE.md). Không quay về bootstrap 6.759 user nếu đã có
 tiến độ mới hơn; không gắn hai nhánh checkpoint rồi tự chọn theo ngày để gộp.
 
 Luồng: **feedback dump + ID evidence từ incremental → API phần thiếu → cố định user/nguồn
@@ -33,14 +34,17 @@ Quy tắc giữ nguyên policy v4: user love score=1 **HOẶC** chính user nghe
 làm sạch/mapping; có cờ love/frequent/both. Hoạt động user >60 ngày từ toàn lịch sử snapshot trước
 lọc bài. Không yêu cầu tổng user >500 hay >=2 love. Hate score=-1 là nhánh riêng, không cần >500.
 **Cả love và hate phải nối được recording cùng mọi nghệ sĩ được ghi công.** Thiếu core metadata
-chỉ ở audit, không xuất thành hate đã xác minh; descriptor không có vẫn null/[] với trạng thái rõ.
+vẫn giữ trong raw để bổ sung/lọc lại, không xuất thành hate đã xác minh; descriptor không có vẫn null/[].
 
 Checkpoint khoảng 3 phút sau lần lưu trước cộng thời gian backup; log 10 phút; phiên chủ động 10 giờ.
-Manifest bulk v2 dùng chung immutable part trên Output, không ZIP lại toàn bộ dữ liệu mỗi lần lưu.
-Các phiên sau gắn **toàn bộ Output**; một JSON/SQLite backup riêng không đủ. Chỉ Output/version
+Manifest v3 tách `files` của phần mới và `external_files` nằm trên các Input, kèm SHA256.
+Thiếu Input thì dừng trước khi thu thêm, không tự lùi về cursor cũ. Một JSON/SQLite backup riêng
+không đủ. Trong lô hoàn tất, `raw/state.sqlite3` + `raw/RETENTION.json` giữ dữ liệu trước lọc,
+còn `dataset/` là kết quả lọc cuối. Chỉ Output/version
 Kaggle đã lưu thành công là bền vững khi VM mất. Không chạy nhiều collector/client để nhân quota API.
 
-Workspace 14 GiB, tổng Output 18 GiB, coordinator bulk 1 GiB, worker SQLite 6 GiB/state 8 GiB,
+Chủ động chuyển phần ở workspace 12 GB decimal, hard workspace 13 GB/Output 18 GB;
+coordinator bulk 1 GiB, worker SQLite 6 GiB/state 8 GiB,
 dự trữ ổ 5 GiB. Nguồn ID tối đa 2 archive hữu ích, mỗi file <=1 GiB, tổng <=1.5 GiB; feedback
 <=256 MiB. Chỉ dọn chunk nguồn đã xử lý khi cả hai snapshot không còn tham chiếu. Giữ raw đã nhập
 và dấu vết source/hash; chạm quota dừng có trạng thái, không xóa dữ liệu hoặc cắt lịch sử để ép vừa ổ.
@@ -49,11 +53,12 @@ và dấu vết source/hash; chạm quota dừng có trạng thái, không xóa 
 
 Giữ nguyên policy/mode/lineage, user, raw feedback API, cursor, completed archive và worker dở.
 Khi universe lịch sử đã frozen, tiếp tục nguyên tập đó, không chèn user mới giữa lượt quét.
-Bulk checkpoint dùng directory manifest v2; notebook v4/v5/v6 cũ không dùng để resume nó.
+Nhận checkpoint directory v1/v2 để chuyển tiếp, phát sinh manifest v3. Notebook cũ không mở v3;
+chỉ mở notebook segmented đúng mode. V3 phụ thuộc các Output cũ được liệt kê, không tự chứa toàn bộ.
 
 Checkpoint SQLite 2.4 đang đầy cần [chuyển sang part chia lô](docs/SHARDED_KAGGLE.md) trước.
 [Hướng dẫn single-pass 2.6](docs/SINGLE_PASS_KAGGLE.md) và notebook cũ giữ để phục hồi các
-bộ trước; bảng notebook trên là mặc định mới. [Tối ưu API](docs/API_OPTIMIZATION.md) vẫn giữ.
+bộ trước; [bulk 2.7](docs/BULK_KAGGLE.md) giữ cho phục hồi. Bảng notebook trên là mặc định mới.
 
 ## Cấu trúc
 
