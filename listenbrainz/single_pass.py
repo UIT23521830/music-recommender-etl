@@ -237,7 +237,7 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
         if bulk:
             with cat.transaction():cat.set('bulk_first_enabled',True)
         cat.view.update(status='running')
-        deadline=time.monotonic()+hours*3600;saved=printed=0;active_state=None;last_saved=None
+        deadline=time.monotonic()+hours*3600;saved=printed=float('-inf');active_state=None;last_saved=None
         def tick(*args,worker=None,**kw):
             nonlocal saved,printed,active_state,last_saved
             if worker:active_state=worker

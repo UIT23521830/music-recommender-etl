@@ -235,7 +235,9 @@ class SegmentedTests(Isolated):
             calls+=1
             if calls>1:raise CapacityError('fixture final backup failure')
             return original(*args,**kw)
-        with mock.patch.object(seg,'SOFT_LIMIT',1),mock.patch.object(cp,'snapshot',side_effect=snapshot):
+        # A freshly booted Linux VM may have monotonic uptime below 180 seconds.
+        # Startup must save immediately, independent of host uptime.
+        with mock.patch.object(seg,'SOFT_LIMIT',1),mock.patch.object(cp,'snapshot',side_effect=snapshot),mock.patch.object(single_pass.time,'monotonic',return_value=1):
             self.assertEqual(single_pass.run(root,root.parent/'checkpoints',partitioned=True),1)
         summary=json.loads((root.parent/'checkpoints'/'SINGLE_PASS_SESSION.json').read_text())
         self.assertEqual(summary['status'],'failed');self.assertIn('final backup failure',summary['last_error'])
