@@ -111,8 +111,8 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
                             for entry in archive.infolist():
                                 if not entry.filename.endswith('/SINGLE_PASS.json') or entry.file_size>64*MIB:continue
                                 m=json.loads(archive.read(entry.filename))
-                                if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT):
-                                    choices.append((m['created_at_utc'],'single_zip',(p,entry.filename),m['lineage']))
+                                if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT,segmented.FORMAT):
+                                    choices.append((m['created_at_utc'],'segmented_zip' if m['format']==segmented.FORMAT else 'single_zip',(p,entry.filename),m['lineage']))
                     except (KeyError,ValueError,OSError,zipfile.BadZipFile):continue
         for _,kind,p,m in sharded_kaggle.candidates(inputs)+sharded_kaggle.candidates(store):
             choices.append((m['created_at_utc'],kind,p,m['lineage']))
@@ -122,6 +122,7 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
             restored=False
             for _,kind,p,_ in sorted(choices,key=lambda r:r[0],reverse=True):
                 try:
+                    if kind=='segmented_zip':raise ValueError('Extract the latest v3 Output ZIP keeping its directory tree, attach its payloads and all prior required Outputs; no rollback')
                     if kind=='segmented' and not partitioned:raise ValueError('Use the segmented v3 notebook; no downgrade')
                     if kind=='segmented' or kind=='single' and partitioned:segmented.restore(p,root,inputs,expected_policy=expected)
                     elif kind=='single':checkpoint.restore(p,root,expected_policy=expected)
@@ -131,7 +132,7 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
                     action='restored_segmented_checkpoint' if partitioned and kind in ('single','segmented') else 'restored_single_pass_checkpoint' if kind in ('single','single_zip') else 'imported_sharded_checkpoint_without_reset'
                     restored=True;break
                 except (OSError,ValueError,sqlite3.Error,zipfile.BadZipFile) as error:
-                    if kind=='segmented' or partitioned:raise ValueError('Latest checkpoint unavailable; attach all required Outputs; refusing rollback: '+str(error)) from error
+                    if kind in ('segmented','segmented_zip') or partitioned:raise ValueError('Latest checkpoint unavailable; attach all required Outputs; refusing rollback: '+str(error)) from error
                     print('Invalid checkpoint, trying previous:',type(error).__name__,str(error),flush=True)
             if not restored:raise ValueError('No valid checkpoint restored; Inputs retained, collection not restarted')
         elif first_run and not any(inputs.rglob('checkpoint*')) and not any(inputs.rglob('SINGLE_PASS.json')) and not any(inputs.rglob('SHARDED.json')) and not (store.exists() and any(store.iterdir())):

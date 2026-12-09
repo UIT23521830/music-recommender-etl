@@ -240,3 +240,17 @@ class SegmentedTests(Isolated):
         summary=json.loads((root.parent/'checkpoints'/'SINGLE_PASS_SESSION.json').read_text())
         self.assertEqual(summary['status'],'failed');self.assertIn('final backup failure',summary['last_error'])
         self.assertTrue((root.parent/summary['last_saved_manifest']).is_file())
+
+    def test_newer_unexpanded_v3_zip_cannot_silently_select_older_input(self):
+        old,marker=self.legacy();cat=self.restore(marker)
+        latest=cp.snapshot(cat,cat.root.parent/'checkpoints')
+        attached=self.space/'zip-only-inputs';attached.mkdir()
+        shutil.copytree(self.base,attached/'old-output')
+        m=json.loads(latest.read_text())
+        with zipfile.ZipFile(attached/'results-new.zip','w') as z:
+            z.write(latest,arcname='checkpoints/'+latest.parent.name+'/SINGLE_PASS.json')
+            for name in m['files']:z.write(cat.root.parent/name,arcname=name)
+        root=self.space/'zip-restore-failure'/'workspace'
+        with self.assertRaisesRegex(ValueError,'Extract the latest v3'):
+            single_pass.prepare(root,root.parent/'checkpoints',attached,partitioned=True)
+        self.assertFalse(root.exists())
