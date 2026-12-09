@@ -314,7 +314,14 @@ def enrich(state, http, max_items=None, release_limit=10, wikidata=True):
                 else:
                     state.db.execute(f"UPDATE {table} SET status='done',data=? WHERE mbid=?", (json.dumps(data, ensure_ascii=False), requested))
                 if table == "recordings":
-                    state.db.executemany("INSERT OR IGNORE INTO artists(mbid) VALUES (?)", [(mid,) for mid in data.get("artist_mbids", [])])
+                    # A strict quality derivation cannot export a recording that
+                    # already lacks required recording fields. Preserve its raw
+                    # metadata but avoid artist API requests that cannot qualify it.
+                    needed=True
+                    if state.get('quality_derivation_policy'):
+                        from .quality_spec import recording_missing
+                        needed=not recording_missing(data)
+                    if needed:state.db.executemany("INSERT OR IGNORE INTO artists(mbid) VALUES (?)", [(mid,) for mid in data.get("artist_mbids", [])])
                 state.bump_revision()
             http.prune_cache()
             state.snapshot(table)

@@ -1,64 +1,86 @@
 # Music Recommender ETL
 
-[![ListenBrainz pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
+[![Pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
-Pipeline có checkpoint để xây dựng dữ liệu hệ khuyến nghị từ ListenBrainz và MusicBrainz.
-**Bản hiện tại 2.8.0: một lượt quét chung, lưu nhiều Output, giữ dữ liệu thiếu để lọc cuối.**
-Không giới hạn quốc gia/ngôn ngữ; không tạo lịch sử, nhãn hoặc metadata giả.
+Pipeline có checkpoint để xây dựng dữ liệu hệ khuyến nghị toàn cầu từ ListenBrainz và
+MusicBrainz. **Release 2.9.0: lấy tối đa mục tiêu 5.000 user được kiểm tra, mọi bài đủ
+metadata và các cờ love/hate/nghe >500 lần.** Không giới hạn ngôn ngữ/quốc gia, không tạo
+lịch sử hoặc metadata giả. Chỉ số liệu đã kiểm tra mới được tính vào kết quả.
 
-## Notebook Kaggle hiện tại
+## Chạy tiếp trên Kaggle
 
-| Mode | Nhân khẩu học người nghe | Notebook |
+| Mode | Nhân khẩu người nghe | Notebook 2.9 |
 | --- | --- | --- |
-| interactions | Không đọc/lọc tuổi, giới tính, quốc gia | [Không nhân khẩu](listenbrainz/notebooks/music_segmented_without_demographics.ipynb) |
-| demographic | Yêu cầu đủ tuổi, giới tính, quốc gia công khai | [Có nhân khẩu](listenbrainz/notebooks/music_segmented_with_demographics.ipynb) |
+| interactions | Không đọc/lọc tuổi, giới tính, quốc gia | [5.000 user không nhân khẩu](listenbrainz/notebooks/music_quality_5000_without_demographics.ipynb) |
+| demographic | Giữ yêu cầu nhân khẩu của checkpoint mode cũ | [5.000 user có nhân khẩu](listenbrainz/notebooks/music_quality_5000_with_demographics.ipynb) |
 
-**Chạy tiếp:** Private Notebook + CPU/None + Internet ON. Lần chuyển từ 2.7: Add Input **toàn bộ
-Output mới nhất đã lưu**. Phiên sau giữ các Output trước chứa payload và thêm phần mới nhất;
-không copy dữ liệu cũ vào ổ ghi. Dùng notebook riêng cho mỗi phần để giữ các nguồn Input độc lập.
-Giữ FIRST_RUN=False, đúng mode, STAGE='auto', Save Version → Save & Run All.
-[Hướng dẫn từng bước](listenbrainz/docs/SEGMENTED_KAGGLE.md). Không quay về bootstrap 6.759 user nếu đã có
-tiến độ mới hơn; không gắn hai nhánh checkpoint rồi tự chọn theo ngày để gộp.
+Private, CPU/None, Internet ON. Add Input **toàn bộ Output mới nhất đã lưu thành công**
+và các Output cũ cung cấp payload. Dừng collector cũ trước, giữ đúng mode, Save Version →
+Save & Run All. Notebook ghim tag v2.9.0. [Hướng dẫn từng bước, field và checkpoint](listenbrainz/docs/QUALITY_5000.md).
+Không quay về bootstrap 6.759 user khi đã có tiến độ mới; không tự gộp hai nhánh lineage.
 
-Luồng: **feedback dump + ID evidence từ incremental → API phần thiếu → cố định user/nguồn
-→ quét lịch sử chung → xử lý cohort local → metadata/export**. Các dòng incremental chỉ cung cấp
-bằng chứng username/ID, không cộng vào lịch sử hoặc điều kiện >500/>60 ngày của full snapshot.
-User/feedback/cursor đã thu giữ nguyên; user đang dở phân trang API tiếp tục phương pháp cũ.
+Luồng: giữ candidate/feedback/cursor đã thu → chỉ mục toàn nguồn bằng hai cột user_id và
+listened_at → đọc tiếp lịch sử từ cursor cũ → chốt từng user sau file CUỐI và đối chiếu tổng
+quan sát → mapping/metadata với cache dùng chung → lọc cuối → archive kiểm hash → tăng accepted.
+Spark thực tế có thể chia một user qua nhiều file, không giả định thứ tự ID hoặc hết một file
+là đủ lịch sử. Chỉ mục có cursor riêng, không tải toàn TAR hoặc ghi lại toàn bộ lịch sử hai lần.
+Có thể xử lý user trước khi hết lượt đọc event nếu đã qua file cuối; không hứa điều này với mọi user.
 
-Dump feedback có thể thiếu cả MBID lẫn MSID, nên không hứa bỏ toàn bộ API. Trường hợp đó dùng
-trang metadata=false gọn để lấy mã bài. ID chưa có/conflict dùng API identity; MSID còn thiếu
-MBID sau ghép lịch sử dùng lookup đúng user/MSID, rich page chỉ khi vẫn thiếu. Không đoán từ tên.
-Nguồn dump và API có ngày quan sát riêng, không tuyên bố tất cả là một live snapshot.
+## Quy tắc bộ mới
 
-Quy tắc giữ nguyên policy v4: user love score=1 **HOẶC** chính user nghe recording >500 lần sau
-làm sạch/mapping; có cờ love/frequent/both. Hoạt động user >60 ngày từ toàn lịch sử snapshot trước
-lọc bài. Không yêu cầu tổng user >500 hay >=2 love. Hate score=-1 là nhánh riêng, không cần >500.
-**Cả love và hate phải nối được recording cùng mọi nghệ sĩ được ghi công.** Thiếu core metadata
-vẫn giữ trong raw để bổ sung/lọc lại, không xuất thành hate đã xác minh; descriptor không có vẫn null/[].
+- User: lịch sử đầy đủ trong pinned snapshot, thời điểm đầu–cuối >60 ngày từ **mọi lượt nghe
+  trước lọc**, còn ít nhất một bài đã nghe đạt đủ trường. Không yêu cầu >=2 love hoặc tổng >500.
+- Bài: giữ **mọi bài đủ metadata** đã nghe, cả một lượt/chưa đánh giá, đồng thời giữ feedback
+  love/hate nối được metadata dù không có listen trong snapshot. Không tự tạo lượt nghe.
+- Cờ riêng: is_loved (score=1), is_hated (score=-1), is_high_frequency (>500 lượt sạch của chính
+  user với recording), no_feedback_observed. >500 chỉ là cờ; không loại bài ít lượt hoặc cắt 500.
+- Recording phải đủ các trường yêu cầu và release có quan hệ thật. **Mọi nghệ sĩ được ghi công**
+  phải nối được và đủ hợp đồng artist. Genres/tags thiếu không được tự lấy từ entity khác.
+- Person cần gender/birth_date; Group/Choir/Orchestra cần formed_date. Trường không áp dụng có
+  chú giải. Ngày năm/tháng thật có precision, không tự điền ngày giả; aliases=[] hợp lệ.
+- Dữ liệu thiếu giữ ở raw/audit để bổ sung sau; final chỉ gồm dòng đạt. Feedback thiếu MSID
+  không được giả lập; cờ nguồn vẫn có bằng chứng ở feedback-audit. Xem chú giải trong mỗi archive.
 
-Checkpoint khoảng 3 phút sau lần lưu trước cộng thời gian backup; log 10 phút; phiên chủ động 10 giờ.
-Manifest v3 tách `files` của phần mới và `external_files` nằm trên các Input, kèm SHA256.
-Thiếu Input thì dừng trước khi thu thêm, không tự lùi về cursor cũ. Một JSON/SQLite backup riêng
-không đủ. Trong lô hoàn tất, `raw/state.sqlite3` + `raw/RETENTION.json` giữ dữ liệu trước lọc,
-còn `dataset/` là kết quả lọc cuối. Chỉ Output/version
-Kaggle đã lưu thành công là bền vững khi VM mất. Không chạy nhiều collector/client để nhân quota API.
+`quality_users_accepted/quality_target` là tiến độ mục tiêu. `global_scan_percent` chỉ vị trí
+TAR; có thể dừng dưới100% khi đã đủ user. Snapshot có thể không đủ 5.000 user đáp ứng mọi trường;
+source_exhausted_below_target báo số thật. Mẫu ưu tiên chi phí/MBID, không đại diện ngẫu nhiên.
 
-Chủ động chuyển phần ở workspace 12 GB decimal, hard workspace 13 GB/Output 18 GB;
-coordinator bulk 1 GiB, worker SQLite 6 GiB/state 8 GiB,
-dự trữ ổ 5 GiB. Nguồn ID tối đa 2 archive hữu ích, mỗi file <=1 GiB, tổng <=1.5 GiB; feedback
-<=256 MiB. Chỉ dọn chunk nguồn đã xử lý khi cả hai snapshot không còn tham chiếu. Giữ raw đã nhập
-và dấu vết source/hash; chạm quota dừng có trạng thái, không xóa dữ liệu hoặc cắt lịch sử để ép vừa ổ.
+## Lưu trữ và khôi phục
+
+Checkpoint khoảng 3 phút + backup, log 10 phút, phiên 10 giờ. Manifest v4 giữ files mới và
+external_files trên Input cũ bằng SHA256, active worker mới độc lập worker cũ. Không đổi source,
+universe, cursor hoặc raw khi nâng derivation. Thiếu dependency/hash sai thì dừng, không lùi cursor.
+Notebook 2.8 và cũ hơn bị chặn mở v4 để tránh mất phần mới.
+
+Output chỉ phần mới; Input bất biến đọc tại chỗ. Soft workspace 12 GB decimal, hard13 GB,
+Output18 GB, dự trữ5 GiB; SQLite/user6 GiB, state8 GiB. Chạm quota dừng có trạng thái, không cắt
+lịch sử/xóa raw. Giữ các Output phụ thuộc, tạo notebook phần tiếp riêng để tránh mất version.
+**Chỉ version/Output Kaggle lưu thành công mới bền khi VM mất.** Checkpoint không tự upload ra ngoài.
+
+Kết quả mới: workspace/quality-completed/user-<id>.quality.bin chứa dataset JSONL + README +
+manifest, raw/state.sqlite3 và RETENTION. QUALITY_DATASET.json liệt kê accepted. Bài/nghệ sĩ
+nối/gộp theo MBID; event dedup theo event_key. completed/ cũ vẫn giữ nhưng không tính là kết quả mới.
+Không đưa checkpoint hoặc dữ liệu người dùng lên repo công khai. Một scheduler API; không nhân quota
+bằng nhiều client. GPU không tăng tốc gọi metadata; cache và xử lý có giới hạn giảm việc lặp lại.
+
+## Luồng cũ 2.8 vẫn được giữ
+
+Notebook [segmented không nhân khẩu](listenbrainz/notebooks/music_segmented_without_demographics.ipynb)
+và [có nhân khẩu](listenbrainz/notebooks/music_segmented_with_demographics.ipynb) ghim v2.8.0, phục hồi
+bộ cũ theo policy love-or-frequent + nhánh hate. Chúng **không** áp dụng quy tắc mọi bài đủ metadata
+của2.9. [Hướng dẫn2.8](listenbrainz/docs/SEGMENTED_KAGGLE.md). Không dùng luồng cũ mở checkpointv4.
 
 ## Tương thích checkpoint cũ
 
 Giữ nguyên policy/mode/lineage, user, raw feedback API, cursor, completed archive và worker dở.
 Khi universe lịch sử đã frozen, tiếp tục nguyên tập đó, không chèn user mới giữa lượt quét.
-Nhận checkpoint directory v1/v2 để chuyển tiếp, phát sinh manifest v3. Notebook cũ không mở v3;
-chỉ mở notebook segmented đúng mode. V3 phụ thuộc các Output cũ được liệt kê, không tự chứa toàn bộ.
+Quality2.9 nhận checkpoint directory v1/v2/v3 để chuyển tiếp và phát sinh transport v4; không
+đổi collection policy cũ. Notebook cũ không mở v4; chỉ mở notebook quality đúng mode. V3/v4
+phụ thuộc các Output cũ được liệt kê, không tự chứa toàn bộ. Quy tắc derivation mới ghi riêng.
 
 Checkpoint SQLite 2.4 đang đầy cần [chuyển sang part chia lô](listenbrainz/docs/SHARDED_KAGGLE.md) trước.
 [Hướng dẫn single-pass 2.6](listenbrainz/docs/SINGLE_PASS_KAGGLE.md) và notebook cũ giữ để phục hồi các
-bộ trước; [bulk 2.7](listenbrainz/docs/BULK_KAGGLE.md) giữ cho phục hồi. Bảng notebook trên là mặc định mới.
+bộ trước; [bulk 2.7](listenbrainz/docs/BULK_KAGGLE.md) giữ cho phục hồi. Notebook quality 2.9 ở đầu trang là mặc định mới.
 
 ## Cấu trúc
 
@@ -69,8 +91,9 @@ listenbrainz/
   cloud.py             # Điều phối phiên và backup/restore
   colab_ui.py          # Nhập ZIP lần đầu và lưu kết quả trên Drive
   kaggle_ui.py         # Khôi phục Input và đóng gói Output cho batch Kaggle
-  single_pass.py      # Bulk-first/API fallback -> quét chung -> xử lý local
-  lb_etl/segmented.py # Input chỉ đọc + Output phần mới, checkpoint v3
+  quality_pipeline.py # Target user đã xác minh, mọi bài đủ metadata
+  single_pass.py      # Luồng cũ: bulk-first -> quét chung -> xử lý local
+  lb_etl/segmented.py # Input chỉ đọc + Output phần mới, checkpoint v3/v4
   sharded_pipeline.py # Runner chia lô 2.5, tương thích nguồn cũ
   sharded_kaggle.py    # Import/restore transport chia lô trên Kaggle
   kaggle_workflow.py   # Transport SQLite v4 trước chia lô
@@ -134,9 +157,9 @@ Windows có `run.ps1 -ResumeOnNetwork` và `watch.ps1 -IntervalSeconds 180`. L�
 
 Bản không nhân khẩu học bỏ toàn bộ HTML hồ sơ MusicBrainz. Bản có nhân khẩu học kiểm tra trường công khai trước khi thu lịch sử. User v4 mới lấy chung love/hate tối đa 1.000 mục/trang có metadata; tài khoản dở dùng cursor riêng cũ; số love/hate tiến độ cập nhật theo batch thay vì đếm lại toàn bảng. Kiểm tra dung lượng dùng directory-entry metadata; quét lịch sử lọc user trong Arrow trước khi tạo đối tượng Python và ghi SQLite theo lô. Điều kiện dữ liệu, provenance, chống trùng và hạn mức ổ đĩa vẫn giữ nguyên. Có benchmark offline chạy lại được và đối chiếu một member dump thật với thuật toán cũ. Xem [phép đo và giới hạn](listenbrainz/docs/PERFORMANCE.md).
 
-## Điều kiện và đầu ra
+## Đầu ra và lệnh local của policy v4 cũ
 
-User được phát hiện từ feedback dump đã ghim, không phải toàn bộ tài khoản ListenBrainz. Hai mode v4 cùng điều kiện bài và hoạt động ở trên; bản có nhân khẩu học thêm hồ sơ công khai tự khai. Quét HTTP Range giữ cursor giao dịch, không hứa toàn nguồn vừa trong quota hoặc có đủ số user mong muốn.
+Đoạn này mô tả luồng legacy, không phải quality2.9 ở đầu trang. User được phát hiện từ feedback dump đã ghim, không phải toàn bộ tài khoản ListenBrainz. Hai mode v4 cùng điều kiện bài và hoạt động ở trên; bản có nhân khẩu học thêm hồ sơ công khai tự khai. Quét HTTP Range giữ cursor giao dịch, không hứa toàn nguồn vừa trong quota hoặc có đủ số user mong muốn.
 
 `LATEST.json` trỏ tới generation đã kiểm tra: users, preferences, listens, feedback, recordings, artists, hates, listens-hated, hate-audit, hate-user-coverage, users-all-candidates và listens-all-mapped; mỗi bảng là JSONL. Có README và manifest SHA-256. `feedback` chứa cả score=1/-1; `preferences` là dương; `hates` có `is_hated=true`. Hate chưa mapping vẫn trong audit, không tạo lượt nghe giả. `also_in_positive_preferences` và thời điểm nguồn phân biệt các quan sát mâu thuẫn. Xem [hợp đồng v4](listenbrainz/docs/KAGGLE_V4.md#đầu-ra).
 
@@ -145,6 +168,11 @@ Local trong `listenbrainz/`: dùng `python pipeline.py run --mode interactions -
 ## Kiểm thử và phạm vi
 
 [Đánh giá colab-cli-hub](listenbrainz/docs/COLAB_CLI_HUB.md): đã đọc client và chạy kiểm thử giả lập; chưa thử vòng đời VM và lưu checkpoint qua broker. Chức năng lưu Drive của dịch vụ được mô tả trả link công khai, nên cần kiểm tra chế độ riêng tư bằng fixture trước khi đưa dữ liệu người nghe vào. Notebook ở đây dùng tài khoản Google và Drive riêng của người chạy, không dùng broker.
+
+Luồng quality2.9 có kiểm thử source projection nhiều member/user, min/max toàn lịch sử,
+500/501, love/hate/unrated, metadata mọi artist, mapping conflict, crash giữa metadata,
+phục hồi v3→v4 qua VM, dependency/checksum và dừng đúng số user accepted. Kiểm tra đọc-only
+metadata mẫu thật có132/280 recording đạt strict; không suy ra có đủ5.000 user từ tỷ lệ này.
 
 GitHub Actions chạy kiểm thử tổng hợp trên Linux/Windows, không tự thu thập dữ liệu thật. Kiểm thử bao gồm rollback, retry, checkpoint/cursor, xuất atomic, backup/restore, fallback, quota, ZIP nhập lần đầu, mất VM đột ngột, lịch save/report riêng và đối chiếu bản tối ưu với thuật toán cũ. Kiểm thử local không chứng minh đã chạy thành công trên tài khoản Colab/Drive thật hoặc quét hết full dump.
 

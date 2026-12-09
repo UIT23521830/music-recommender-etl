@@ -46,14 +46,14 @@ def event(at=1_500_000_000, mid=SONG1, user=2):
             "release_name": "Fixture Album", "release_mbid": RELEASE, "artist_credit_mbids": [ARTIST]}
 
 
-def tar_fixture(rows=None, long_name=False):
+def tar_fixture(rows=None, long_name=False, row_group_size=2):
     schema = pa.schema([
         ("listened_at", pa.timestamp("ms")), ("created", pa.timestamp("ms")), ("user_id", pa.int64()),
         ("recording_msid", pa.string()), ("artist_name", pa.string()), ("artist_credit_id", pa.int64()),
         ("release_name", pa.string()), ("release_mbid", pa.string()), ("recording_name", pa.string()),
         ("recording_mbid", pa.string()), ("artist_credit_mbids", pa.list_(pa.string()))])
     sink = BytesIO()
-    pq.write_table(pa.Table.from_pylist(rows or [event(), event(1_500_000_001), event(1_500_000_002), event(1_500_000_003, user=3)], schema=schema), sink, row_group_size=2)
+    pq.write_table(pa.Table.from_pylist(rows or [event(), event(1_500_000_001), event(1_500_000_002), event(1_500_000_003, user=3)], schema=schema), sink, row_group_size=row_group_size)
     target = BytesIO()
     name = ("fixture/" + "x" * 150 + "/0.parquet") if long_name else "fixture/0.parquet"
     with tarfile.open(fileobj=target, mode="w", format=tarfile.PAX_FORMAT) as archive:

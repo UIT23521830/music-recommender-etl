@@ -65,18 +65,18 @@ class ShardBudget(Budget):
     """
     def __init__(self,root,max_bytes,min_free):
         super().__init__(root,max_bytes,min_free);self.immutable={}
-        for folder in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback'):
+        for folder in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback','quality-completed'):
             p=self.root/folder
             if p.exists():
                 for path,info in regular_files(p):self.immutable[str(Path(path).resolve())]=info.st_size
     def published(self,path):
         p=Path(path).resolve()
-        if p.parent not in tuple(self.root/n for n in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback')):raise ValueError('Unexpected immutable publication path')
+        if p.parent not in tuple(self.root/n for n in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback','quality-completed')):raise ValueError('Unexpected immutable publication path')
         self.immutable[str(p)]=p.stat().st_size
     def used(self):
         total=sum(self.immutable.values())
         for p in self.root.iterdir():
-            if p.name in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback'):continue
+            if p.name in ('parts','completed','history-parts','metadata-parts','bulk-sources','bulk-feedback','quality-completed'):continue
             if p.is_symlink():raise ValueError('Workspace symlink refused')
             if p.is_file():total+=p.stat().st_size
             elif p.is_dir():total+=sum(info.st_size for _,info in regular_files(p))

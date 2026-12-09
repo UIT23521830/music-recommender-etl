@@ -87,7 +87,7 @@ class WorkerBudget(Budget):
         super().check(growth);self.cat.budget.check(growth)
 
 
-def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=False,partitioned=False):
+def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=False,partitioned=False,quality=False):
     root,store,inputs=(Path(p).resolve() for p in (root,store,inputs))
     if root.parent!=store.parent or root==store:raise ValueError('Use sibling workspace/checkpoints inside one saved Output folder')
     root.parent.mkdir(parents=True,exist_ok=True)
@@ -101,7 +101,7 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
                 if p.is_symlink() or '.building-' in str(p) or p.stat().st_size>64*MIB:continue
                 try:
                     m=json.loads(p.read_text(encoding='utf-8'))
-                    if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT,segmented.FORMAT):choices.append((m['created_at_utc'],'segmented' if m['format']==segmented.FORMAT else 'single',p,m['lineage']))
+                    if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT,segmented.FORMAT,segmented.QUALITY_FORMAT):choices.append((m['created_at_utc'],'quality' if m['format']==segmented.QUALITY_FORMAT else 'segmented' if m['format']==segmented.FORMAT else 'single',p,m['lineage']))
                 except (KeyError,ValueError,OSError):continue
             for pattern in ('single-pass-output-*.zip','results*.zip'):
                 for p in origin.rglob(pattern):
@@ -111,8 +111,8 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
                             for entry in archive.infolist():
                                 if not entry.filename.endswith('/SINGLE_PASS.json') or entry.file_size>64*MIB:continue
                                 m=json.loads(archive.read(entry.filename))
-                                if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT,segmented.FORMAT):
-                                    choices.append((m['created_at_utc'],'segmented_zip' if m['format']==segmented.FORMAT else 'single_zip',(p,entry.filename),m['lineage']))
+                                if m.get('format') in (checkpoint.FORMAT,checkpoint.LEGACY_FORMAT,segmented.FORMAT,segmented.QUALITY_FORMAT):
+                                    choices.append((m['created_at_utc'],'segmented_zip' if m['format'] in (segmented.FORMAT,segmented.QUALITY_FORMAT) else 'single_zip',(p,entry.filename),m['lineage']))
                     except (KeyError,ValueError,OSError,zipfile.BadZipFile):continue
         for _,kind,p,m in sharded_kaggle.candidates(inputs)+sharded_kaggle.candidates(store):
             choices.append((m['created_at_utc'],kind,p,m['lineage']))
@@ -123,16 +123,17 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
             for _,kind,p,_ in sorted(choices,key=lambda r:r[0],reverse=True):
                 try:
                     if kind=='segmented_zip':raise ValueError('Extract the latest v3 Output ZIP keeping its directory tree, attach its payloads and all prior required Outputs; no rollback')
+                    if kind=='quality' and not quality:raise ValueError('Use the quality-users notebook; refusing downgrade')
                     if kind=='segmented' and not partitioned:raise ValueError('Use the segmented v3 notebook; no downgrade')
-                    if kind=='segmented' or kind=='single' and partitioned:segmented.restore(p,root,inputs,expected_policy=expected)
+                    if kind in ('segmented','quality') or kind=='single' and partitioned:segmented.restore(p,root,inputs,expected_policy=expected)
                     elif kind=='single':checkpoint.restore(p,root,expected_policy=expected)
                     elif kind=='single_zip':checkpoint.restore_zip(p[0],p[1],root,expected_policy=expected)
                     elif kind=='zip':restore_bundle(p,root,expected_policy=expected)
                     else:sharded_kaggle.restore_expanded(p,root,expected)
-                    action='restored_segmented_checkpoint' if partitioned and kind in ('single','segmented') else 'restored_single_pass_checkpoint' if kind in ('single','single_zip') else 'imported_sharded_checkpoint_without_reset'
+                    action='restored_segmented_checkpoint' if partitioned and kind in ('single','segmented','quality') else 'restored_single_pass_checkpoint' if kind in ('single','single_zip') else 'imported_sharded_checkpoint_without_reset'
                     restored=True;break
                 except (OSError,ValueError,sqlite3.Error,zipfile.BadZipFile) as error:
-                    if kind in ('segmented','segmented_zip') or partitioned:raise ValueError('Latest checkpoint unavailable; attach all required Outputs; refusing rollback: '+str(error)) from error
+                    if kind in ('segmented','segmented_zip','quality') or partitioned:raise ValueError('Latest checkpoint unavailable; attach all required Outputs; refusing rollback: '+str(error)) from error
                     print('Invalid checkpoint, trying previous:',type(error).__name__,str(error),flush=True)
             if not restored:raise ValueError('No valid checkpoint restored; Inputs retained, collection not restarted')
         elif first_run and not any(inputs.rglob('checkpoint*')) and not any(inputs.rglob('SINGLE_PASS.json')) and not any(inputs.rglob('SHARDED.json')) and not (store.exists() and any(store.iterdir())):
@@ -140,6 +141,7 @@ def prepare(root,store,inputs,*,first_run=False,with_demographics=False,bulk=Fal
         else:raise ValueError('Missing checkpoint: Add Input with migrated sharded ZIP or entire saved single-pass Output; keep FIRST_RUN=False')
     cat=Catalog(root,max_bytes=segmented.WORKSPACE_LIMIT if partitioned else checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB)
     try:
+        if cat.get('quality_policy') and not quality:raise ValueError('Use the quality-users notebook; no downgrade')
         if cat.get('plan')['policy']!=expected:raise ValueError('Checkpoint policy mismatch; no reset')
         history.enable(cat)
         if partitioned:
@@ -230,6 +232,8 @@ def run(root,store,*,stage='auto',hours=10,max_new_users=None,max_jobs=None,max_
     if root.parent!=store.parent or root==store:raise ValueError('Keep workspace and checkpoints in one saved Output')
     with writer_lock(root/'.runner'):
         cat=Catalog(root,max_bytes=segmented.WORKSPACE_LIMIT if partitioned else checkpoint.WORKSPACE_LIMIT,max_control_bytes=GIB if bulk else 512*MIB);history.enable(cat)
+        if cat.get('quality_policy'):
+            cat.close();raise ValueError('Use quality_pipeline.run for this checkpoint')
         if bool(cat.get('storage_layout')==segmented.STORAGE)!=bool(partitioned):
             cat.close();raise ValueError('Storage layout mismatch; use matching notebook, no reset')
         if cat.get('bulk_first_enabled') and not bulk:

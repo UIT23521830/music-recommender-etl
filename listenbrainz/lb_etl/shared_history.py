@@ -58,11 +58,12 @@ def authenticated(cat,relative,expected):
     """Hash once per unchanged immutable file per runner, not per cohort."""
     from .segmented import resolve
     path=resolve(cat,relative,expected);info=path.stat()
-    key=(str(path),relative,info.st_size,info.st_mtime_ns)
+    key=(str(path),relative,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_ino)
     cache=getattr(cat,'_immutable_verified',None)
     if cache is None:cache=cat._immutable_verified={}
     if cache.get(key)!=expected:
-        if digest(path)!=expected:raise ValueError('Shared immutable file checksum mismatch')
+        from .segmented import immutable_digest
+        if immutable_digest(path)!=expected:raise ValueError('Shared immutable file checksum mismatch')
         cache[key]=expected
     return path
 
@@ -157,12 +158,12 @@ class HistorySink:
         self.events=[];self.markers=[];self.raw=0;self.cursor=None
 
 
-def scan_all(cat,http,tick,*,max_batches=None,buffer_bytes=16*MIB):
+def scan_all(cat,http,tick,*,max_batches=None,max_members=None,inventory=None,buffer_bytes=16*MIB):
     freeze_users(cat)
     if cat.get('shared_scan:scan_done'):return True
     if cat.get('history_source')!=cat.get('plan')['sources']['listens']:raise ValueError('Pinned history source changed')
     state=ScanState(cat,tick);sink=HistorySink(cat,state,buffer_bytes=buffer_bytes)
-    complete=scan.scan(state,http,cat.get('history_source'),history_sink=sink,max_batches=max_batches)
+    complete=scan.scan(state,http,cat.get('history_source'),history_sink=sink,max_batches=max_batches,max_members=max_members,inventory=inventory)
     sink.flush()
     return complete
 
