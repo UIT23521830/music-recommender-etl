@@ -3,20 +3,20 @@
 [![Pipeline tests](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml/badge.svg?branch=main)](https://github.com/UIT23521830/music-recommender-etl/actions/workflows/listenbrainz-tests.yml)
 
 Pipeline có checkpoint để xây dựng dữ liệu hệ khuyến nghị toàn cầu từ ListenBrainz và
-MusicBrainz. **Release 2.9.0: lấy tối đa mục tiêu 5.000 user được kiểm tra, mọi bài đủ
+MusicBrainz. **Release 2.10.0: lấy tối đa mục tiêu 5.000 user được kiểm tra, mọi bài đủ
 metadata và các cờ love/hate/nghe >500 lần.** Không giới hạn ngôn ngữ/quốc gia, không tạo
 lịch sử hoặc metadata giả. Chỉ số liệu đã kiểm tra mới được tính vào kết quả.
 
 ## Chạy tiếp trên Kaggle
 
-| Mode | Nhân khẩu người nghe | Notebook 2.9 |
+| Mode | Nhân khẩu người nghe | Notebook 2.10 |
 | --- | --- | --- |
 | interactions | Không đọc/lọc tuổi, giới tính, quốc gia | [5.000 user không nhân khẩu](notebooks/music_quality_5000_without_demographics.ipynb) |
 | demographic | Giữ yêu cầu nhân khẩu của checkpoint mode cũ | [5.000 user có nhân khẩu](notebooks/music_quality_5000_with_demographics.ipynb) |
 
 Private, CPU/None, Internet ON. Add Input **toàn bộ Output mới nhất đã lưu thành công**
 và các Output cũ cung cấp payload. Dừng collector cũ trước, giữ đúng mode, Save Version →
-Save & Run All. Notebook ghim tag v2.9.0. [Hướng dẫn từng bước, field và checkpoint](docs/QUALITY_5000.md).
+Save & Run All. Notebook ghim tag v2.10.0. [Hướng dẫn từng bước, field và checkpoint](docs/QUALITY_5000.md).
 Không quay về bootstrap 6.759 user khi đã có tiến độ mới; không tự gộp hai nhánh lineage.
 
 Luồng: giữ candidate/feedback/cursor đã thu → chỉ mục toàn nguồn bằng hai cột user_id và
@@ -29,13 +29,14 @@ Có thể xử lý user trước khi hết lượt đọc event nếu đã qua f
 ## Quy tắc bộ mới
 
 - User: lịch sử đầy đủ trong pinned snapshot, thời điểm đầu–cuối >60 ngày từ **mọi lượt nghe
-  trước lọc**, còn ít nhất một bài đã nghe đạt đủ trường. Không yêu cầu >=2 love hoặc tổng >500.
+  trước lọc**, >=1.000 lượt nghe sạch, >=20 bài đã nghe khác nhau đủ metadata và >=1 love đủ trường đã xác minh. Hate không bắt buộc với từng user.
 - Bài: giữ **mọi bài đủ metadata** đã nghe, cả một lượt/chưa đánh giá, đồng thời giữ feedback
   love/hate nối được metadata dù không có listen trong snapshot. Không tự tạo lượt nghe.
 - Cờ riêng: is_loved (score=1), is_hated (score=-1), is_high_frequency (>500 lượt sạch của chính
   user với recording), no_feedback_observed. >500 chỉ là cờ; không loại bài ít lượt hoặc cắt 500.
 - Recording phải đủ các trường yêu cầu và release có quan hệ thật. **Mọi nghệ sĩ được ghi công**
   phải nối được và đủ hợp đồng artist. Genres/tags thiếu không được tự lấy từ entity khác.
+- Metadata nghệ sĩ: dump MusicBrainz chính thức + Wikidata theo lô tối đa 50 QID/request; API MusicBrainz chỉ cho MBID vắng trong dump. Cache dùng chung qua user/phiên. Metadata bài hát vẫn dùng API/cache hiện có.
 - Person cần gender/birth_date; Group/Choir/Orchestra cần formed_date. Trường không áp dụng có
   chú giải. Ngày năm/tháng thật có precision, không tự điền ngày giả; aliases=[] hợp lệ.
 - Dữ liệu thiếu giữ ở raw/audit để bổ sung sau; final chỉ gồm dòng đạt. Feedback thiếu MSID
@@ -57,7 +58,7 @@ Output18 GB, dự trữ5 GiB; SQLite/user6 GiB, state8 GiB. Chạm quota dừng 
 lịch sử/xóa raw. Giữ các Output phụ thuộc, tạo notebook phần tiếp riêng để tránh mất version.
 **Chỉ version/Output Kaggle lưu thành công mới bền khi VM mất.** Checkpoint không tự upload ra ngoài.
 
-Kết quả mới: workspace/quality-completed/user-<id>.quality.bin chứa dataset JSONL + README +
+Kết quả mới: workspace/quality-completed/user-<id>.rich-v1.quality.bin chứa dataset JSONL + README +
 manifest, raw/state.sqlite3 và RETENTION. QUALITY_DATASET.json liệt kê accepted. Bài/nghệ sĩ
 nối/gộp theo MBID; event dedup theo event_key. completed/ cũ vẫn giữ nhưng không tính là kết quả mới.
 Không đưa checkpoint hoặc dữ liệu người dùng lên repo công khai. Một scheduler API; không nhân quota
@@ -72,6 +73,11 @@ của2.9. [Hướng dẫn2.8](docs/SEGMENTED_KAGGLE.md). Không dùng luồng c�
 
 ## Tương thích checkpoint cũ
 
+Quality 2.10 có lựa chọn nâng 2.9 (`UPGRADE_LEGACY_QUALITY=True`): giữ source, cursor, raw và archive cũ; xét lại user bằng luật >=1.000/20/1 love. Accepted cũ không được cộng thẳng vào accepted mới. Hai loại archive có tên riêng và cùng được giữ trong checkpoint.
+
+Dump nghệ sĩ nén khoảng 1,75 GB, cộng index tối đa 2 GiB; chỉ tải một lần theo chunk có checksum. Nếu có Input index đã tạo bằng 2.10, cấu hình `ARTIST_INDEX` để đọc tại chỗ. Ngắt lúc dựng index chỉ cần giải nén lại cục bộ; không reset lịch sử hoặc tải lại chunk đã lưu. Các chunk/index là dependency cần giữ trong Output.
+
+
 Giữ nguyên policy/mode/lineage, user, raw feedback API, cursor, completed archive và worker dở.
 Khi universe lịch sử đã frozen, tiếp tục nguyên tập đó, không chèn user mới giữa lượt quét.
 Quality2.9 nhận checkpoint directory v1/v2/v3 để chuyển tiếp và phát sinh transport v4; không
@@ -80,7 +86,7 @@ phụ thuộc các Output cũ được liệt kê, không tự chứa toàn bộ
 
 Checkpoint SQLite 2.4 đang đầy cần [chuyển sang part chia lô](docs/SHARDED_KAGGLE.md) trước.
 [Hướng dẫn single-pass 2.6](docs/SINGLE_PASS_KAGGLE.md) và notebook cũ giữ để phục hồi các
-bộ trước; [bulk 2.7](docs/BULK_KAGGLE.md) giữ cho phục hồi. Notebook quality 2.9 ở đầu trang là mặc định mới.
+bộ trước; [bulk 2.7](docs/BULK_KAGGLE.md) giữ cho phục hồi. Notebook quality 2.10 ở đầu trang là mặc định mới.
 
 ## Cấu trúc
 

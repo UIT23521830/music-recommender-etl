@@ -34,6 +34,8 @@ def references(db):
     result.update(dict(db.execute("SELECT completed_file,completed_sha256 FROM jobs WHERE status='complete'")))
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if 'quality_outputs' in tables:result.update(dict(db.execute('SELECT file,sha256 FROM quality_outputs')))
+    if 'quality_legacy_outputs' in tables:result.update(dict(db.execute('SELECT file,sha256 FROM quality_legacy_outputs')))
+    if 'quality_assets' in tables:result.update(dict(db.execute('SELECT file,sha256 FROM quality_assets')))
     if 'bulk_feedback_parts' in tables:result.update(dict(db.execute('SELECT file,sha256 FROM bulk_feedback_parts')))
     if 'bulk_chunks' in tables:
         result.update(dict(db.execute('SELECT c.file,c.sha256 FROM bulk_chunks c JOIN bulk_sources s ON s.id=c.source_id WHERE s.processed=0')))

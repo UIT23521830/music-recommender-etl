@@ -146,6 +146,7 @@ def artist(http, mid, wikidata=True):
              "country_semantics": "primary artist area, not verified citizenship"}
     needs_wd = kind == "Person" and not value["birth_date"] or not value["genres"] or not value["aliases"]
     qids = list(dict.fromkeys(q for r in raw.get("relations", []) if r.get("type") == "wikidata" for q in re.findall(r"/wiki/(Q\d+)$", (r.get("url") or {}).get("resource", ""))))
+    value['wikidata_qids']=qids
     if wikidata and needs_wd and len(qids) == 1:
         qid = qids[0]
         try:
@@ -286,7 +287,7 @@ def select_metadata_candidates(state):
                    recordings_deferred=state.db.execute("SELECT COUNT(*) FROM recordings WHERE status='deferred_history'").fetchone()[0])
 
 
-def enrich(state, http, max_items=None, release_limit=10, wikidata=True):
+def enrich(state, http, max_items=None, release_limit=10, wikidata=True, artist_loader=None):
     if state.get("metadata_done"):
         return True
     contract = policy.current(state)
@@ -296,6 +297,8 @@ def enrich(state, http, max_items=None, release_limit=10, wikidata=True):
     handled = 0
     for table in ("recordings", "artists"):
         state.snapshot(table, status="running")
+        if table=='artists' and artist_loader is not None:
+            artist_loader(state,http)
         while row := state.db.execute(f"SELECT mbid FROM {table} WHERE status='pending' ORDER BY mbid LIMIT 1").fetchone():
             requested = row["mbid"]
             state.progress(force=True, current_mbid=requested)

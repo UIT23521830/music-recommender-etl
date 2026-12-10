@@ -91,12 +91,16 @@ def publish(state,contract,tick):
             yield {'user_id':name,'recording_mbid':row['recording_mbid'],'recording_msid':row['recording_msid'],
                    'score':row['score'],'created':row['created'],'source':data.get('source'),'source_data':data,'ident':row['ident']}
     scores={}
+    verified_loves=0
     for item in feedbacks():
         mid=item['recording_mbid']
+        complete=all(item.get(f) is not None and item.get(f)!='' for f in spec.FEEDBACK_FIELDS)
+        if complete and item['score']==1 and not missing(mid):verified_loves+=1
         # Source scores remain true even if the separate MSID field is missing.
         if mid and item['score'] in (1,-1) and not missing(mid):scores.setdefault(mid,set()).add(item['score'])
     kept=set(counts)|set(scores)
-    qualified=len(counts)>=contract['min_complete_recordings_per_user']
+    assessment=spec.user_assessment(contract,counts,verified_loves,first,last)
+    qualified=assessment['eligible']
     parent=state.root/'quality-exports';parent.mkdir(exist_ok=True)
     for old in parent.iterdir():
         if old.is_symlink() or old.resolve().parent!=parent.resolve() or not re.fullmatch('[0-9a-f]{32}',old.name):raise ValueError('Unsafe quality export cleanup path')
@@ -123,6 +127,7 @@ def publish(state,contract,tick):
             value={'user_id':name,'listenbrainz_numeric_id':uid,'history_first_listened_at':first,'history_last_listened_at':last,
                 'history_span_days':(last-first)/86400,'history_complete':True,'history_evidence':state.get('quality_history_evidence'),
                 'complete_listened_recordings':len(counts),'retained_listens':sum(counts.values()),'demographics_required':state.get('plan')['policy']['mode']=='demographic'}
+            value['quality_user_assessment']=assessment
             if value['demographics_required']:value.update({k:profile.get(k) for k in ('age','gender','country')})
             streams['users'].add(value)
             for mid in sorted(kept):
@@ -146,6 +151,7 @@ def publish(state,contract,tick):
     files={key+'.jsonl':{'bytes':s.path.stat().st_size,'rows':s.rows,'sha256':digest(s.path)} for key,s in streams.items()}
     (folder/'README.md').write_text(README,encoding='utf-8',newline='\n')
     result={'format':'listenbrainz-quality-user/v1','qualified':qualified,'user_id':name,'numeric_id':uid,
+            'quality_user_assessment':assessment,
             'complete_tracks':len(counts),'retained_listens':sum(counts.values()) if qualified else 0,'files':files,
             'history_complete':True,'history_evidence':state.get('quality_history_evidence'),
             'source_plan':state.get('plan'),'derivation_policy':contract,
@@ -156,7 +162,7 @@ def publish(state,contract,tick):
 
 def archive(state,cat,user,contract,tick):
     folder,result=publish(state,contract,tick)
-    target=cat.root/'quality-completed'/('user-'+str(user['numeric_id'])+'.quality.bin');target.parent.mkdir(exist_ok=True)
+    target=cat.root/'quality-completed'/spec.archive_name(user['numeric_id'],contract);target.parent.mkdir(exist_ok=True)
     partial=target.parent/('.write-'+uuid.uuid4().hex+'.part')
     cat.budget.check((state.root/'state.sqlite3').stat().st_size+sum(p.stat().st_size for p in folder.iterdir())+16*MIB)
     try:

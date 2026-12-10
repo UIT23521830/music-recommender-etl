@@ -6,7 +6,7 @@ from build_sharded_notebooks import cell
 
 def notebook(demographics):
     label='có nhân khẩu' if demographics else 'không nhân khẩu'
-    intro=f'''# Music ETL 2.9 — mục tiêu 5.000 user đã xác minh — {label}
+    intro=f'''# Music ETL 2.10 — user chất lượng và dump nghệ sĩ — {label}
 
 **Dùng tiếp Output mới nhất đã lưu thành công, không bắt đầu lại.** Private Notebook,
 CPU/None, Internet ON. Dừng collector cũ trước; Add Input toàn bộ Output mới nhất và
@@ -16,7 +16,10 @@ Notebook này nâng derivation riêng, giữ nguồn, universe, API cursor, raw 
 Mục tiêu: user có khoảng nghe đầu–cuối >60 ngày trên toàn lịch sử snapshot; giữ **mọi bài
 đủ metadata**, gồm love, hate và chưa quan sát feedback. `is_high_frequency` (>500 lượt
 sạch/user–recording) là cờ, KHÔNG loại các bài <=500. Love/hate là cờ độc lập từ score thật.
-Không có ngưỡng >=2 love, tổng lượt nghe user >500 hoặc điều kiện quốc gia/ngôn ngữ mới.
+Mỗi user phải có >=1.000 lượt nghe sạch, >=20 bài đã nghe khác nhau đủ metadata và >=1 love
+đủ trường đã xác minh. Khoảng hoạt động phải >60 ngày; không bắt từng user có hate.
+Metadata nghệ sĩ lấy từ dump chính thức, bổ sung Wikidata theo lô tối đa 50 QID/request,
+chỉ gọi API MusicBrainz khi MBID không có trong dump. Bài hát vẫn dùng API/cache hiện có.
 
 Lập chỉ mục nhẹ toàn nguồn bằng hai cột user_id/listened_at để biết file CUỐI và tổng quan sát
 của mỗi user; lịch sử cũ vẫn tiếp từ cursor. Spark có thể tách một user qua nhiều file. Chỉ đưa
@@ -35,15 +38,17 @@ Không tự upload ra dịch vụ khác; không dùng GPU hoặc nhiều client 
 '''
     config=f'''WITH_DEMOGRAPHICS = {demographics!r}
 TARGET_USERS = 5000
-MIN_COMPLETE_LISTENED_TRACKS = 1  # Không tự thêm ngưỡng số bài/user ngoài yêu cầu.
+MIN_COMPLETE_LISTENED_TRACKS = 20
+UPGRADE_LEGACY_QUALITY = True  # Giữ raw/cursor/archive cũ; xét lại theo luật mới.
+ARTIST_INDEX = None  # Có thể điền đường dẫn Input tới index v2.10 đã tạo trước.
 READY = False
 '''
     setup='''from pathlib import Path
 import subprocess, sys
 assert Path('/kaggle/working').is_dir(), 'Notebook dành cho Kaggle.'
 assert sys.version_info >= (3, 11), 'Cần Python >=3.11.'
-REPO = Path('/tmp/music-recommender-etl-v29')
-TAG = 'v2.9.0'
+REPO = Path('/tmp/music-recommender-etl-v210')
+TAG = 'v2.10.0'
 if not REPO.exists():
     subprocess.run(['git', 'clone', '--single-branch', '--branch', TAG, 'https://github.com/UIT23521830/music-recommender-etl.git', str(REPO)], check=True)
 else:
@@ -60,13 +65,20 @@ print('Code revision:', subprocess.check_output(['git', '-C', str(REPO), 'rev-pa
 subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-r', str(ENTRY / 'requirements.txt')], check=True)
 sys.path.insert(0, str(ENTRY))
 import quality_pipeline
+import os
+if ARTIST_INDEX:
+    assert Path(ARTIST_INDEX).is_file(), 'Không thấy index nghệ sĩ trong Input.'
+    os.environ['MUSIC_MB_ARTIST_DUMP'] = str(ARTIST_INDEX)
+else:
+    os.environ.pop('MUSIC_MB_ARTIST_DUMP', None)
 MODE = 'with-demographics' if WITH_DEMOGRAPHICS else 'without-demographics'
 BASE = Path('/kaggle/working/music-quality-5000-' + MODE)
 ROOT = BASE / 'workspace'
 STORE = BASE / 'checkpoints'
 INPUTS = Path('/kaggle/input')
 quality_pipeline.prepare(ROOT, STORE, INPUTS, target=TARGET_USERS,
-    min_tracks=MIN_COMPLETE_LISTENED_TRACKS, with_demographics=WITH_DEMOGRAPHICS)
+    min_tracks=MIN_COMPLETE_LISTENED_TRACKS, with_demographics=WITH_DEMOGRAPHICS,
+    rich=True, upgrade_legacy=UPGRADE_LEGACY_QUALITY)
 READY = True
 '''
     run='''assert READY, 'Khôi phục/nâng checkpoint phải thành công trước.'
@@ -84,7 +96,8 @@ assert SESSION_EXIT_CODE in (0, 130), 'Xem last_error trong QUALITY_SESSION.json
 - `quality_history_index`: lập chỉ mục dữ liệu đã thu, làm một lần/part. `quality_source_history` /
   `global_history`: đọc tiếp nguồn. `global_scan_percent` chỉ vị trí TAR, không phải tiến độ mục tiêu.
 - `quality_user_history`, `quality_user_metadata`, `quality_user_export`: đang hoàn thành từng user.
-  Metadata API có giới hạn; dùng cache chung giữa user và giữ cache qua phiên.
+  Artist dump chỉ tải một lần theo chunk kiểm hash; cache artist/Wikidata được giữ qua phiên.
+  Nếu bị ngắt lúc dựng index, chỉ giải nén lại các chunk cục bộ; không reset lịch sử nghe.
 - `dataset_complete=true` / `target_reached=true`: đủ mục tiêu. `source_scan_complete` có thể false.
   `source_exhausted_below_target`: đã hết nguồn nhưng chưa đủ; báo số thật, không tự nới trường.
 - `paused` / `rollover_required`: chưa xong. Chờ Kaggle lưu Output thành công. Tạo notebook phần kế
@@ -97,7 +110,7 @@ không dùng thư mục completed cũ làm kết quả mới. Recording/artist d
 `checkpoints/checkpoint-*/SINGLE_PASS.json` v4 + REQUIRED_INPUTS.json là manifest điều phối/dependency.
 Đừng chỉ lấy một JSON làm checkpoint. Giữ cả Output; dữ liệu raw thiếu nằm trong source parts và archive.
 
-Hướng dẫn: https://github.com/UIT23521830/music-recommender-etl/blob/v2.9.0/listenbrainz/docs/QUALITY_5000.md
+Hướng dẫn: https://github.com/UIT23521830/music-recommender-etl/blob/v2.10.0/listenbrainz/docs/QUALITY_5000.md
 '''
     return {'cells':[cell('markdown',intro,'intro'),cell('code',config,'config'),cell('code',setup,'prepare'),cell('code',run,'run'),cell('markdown',after,'resume')],
         'metadata':{'kernelspec':{'display_name':'Python 3','language':'python','name':'python3'},'language_info':{'name':'python','version':'3.11'},

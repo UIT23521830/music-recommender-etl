@@ -1,8 +1,14 @@
 # Tiếp tục checkpoint để lấy 5.000 user đủ metadata
 
-Áp dụng release 2.9.0, ngày 09/12/2026. Đây là derivation mới trên bằng chứng cũ,
+Áp dụng release 2.10.0, ngày 10/12/2026. Đây là derivation mới trên bằng chứng cũ,
 không sửa policy thu nguồn hoặc mở lại từ đầu. Mục tiêu là **5.000 user đã xác minh**,
 không phải 5.000 ứng viên; khả năng đạt phụ thuộc dữ liệu nguồn thực tế.
+
+## Thay đổi 2.10
+
+Notebook mới bật `rich=True`, ngưỡng >=1.000 lượt sạch, >=20 bài khác nhau và >=1 love đã xác minh. `UPGRADE_LEGACY_QUALITY=True` giữ toàn bộ raw/source/cursor/archive cũ và tạo chỉ mục kết quả mới, không cộng user đạt luật 2.9 vào số đạt luật mới. Archive mới có hậu tố `.rich-v1.quality.bin`.
+
+Metadata nghệ sĩ dùng dump chính thức và Wikidata theo lô. Xem [nguồn, dung lượng và phục hồi](ARTIST_DUMP_RICH.md). Metadata bài hát vẫn dùng API/cache.
 
 ## Bắt đầu trên Kaggle
 
@@ -16,8 +22,8 @@ không phải 5.000 ứng viên; khả năng đạt phụ thuộc dữ liệu ng
    Có thể Add Input dưới dạng Notebook Output; không cần tải về máy hay tạo Dataset mới.
    Nếu dùng private Dataset, giữ nguyên toàn bộ cây thư mục. JSON/SQLite backup đơn lẻ không đủ.
    V3/v4 dạng ZIP chưa giải nén không được tự bỏ qua để chọn checkpoint cũ hơn.
-4. Không phải chỉnh cell. `TARGET_USERS=5000`, `MIN_COMPLETE_LISTENED_TRACKS=1` mặc định.
-   Save Version → Save & Run All. Notebook ghim code tag v2.9.0; không lấy main đang thay đổi.
+4. Không phải chỉnh cell. `TARGET_USERS=5000`, `MIN_COMPLETE_LISTENED_TRACKS=20` mặc định.
+   Save Version → Save & Run All. Notebook ghim code tag v2.10.0; không lấy main đang thay đổi.
 5. Trong log prepare, đối chiếu users_checked, feedback_observations, history_observations,
    source, lineage với Output cũ. Chuyển v1/v2/v3 sang transport v4 giữ nguyên cursor và raw;
    worker cũ không bị ghi đè, worker chất lượng có namespace riêng.
@@ -60,9 +66,9 @@ nguồn kết thúc nếu chưa đủ mục tiêu. Đây là ưu tiên chi phí,
 viễn hoặc mẫu ngẫu nhiên đại diện. Không tuyên bố thứ tự file là thứ tự user chất lượng.
 
 User accepted khi lịch sử đầy đủ trong snapshot, `last-first >60*86400` tính từ toàn bộ
-lượt nghe trước lọc kể cả chưa map, và có ít nhất một recording đã nghe đạt kiểm tra.
-Ngưỡng một bài giữ đúng yêu cầu hiện tại; có thể tăng trước lần chuyển đầu nếu nhóm cần
-định nghĩa chất lượng chặt hơn. Sau khi đã tạo derivation, thay quy tắc phải tạo bản riêng,
+lượt nghe trước lọc kể cả chưa map, và có >=1.000 lượt nghe sạch, >=20 recording đã nghe đạt kiểm tra, >=1 love đủ trường đã xác minh.
+Số đếm lấy từ event sạch đã dedup và mapping, không dùng tổng API hoặc cờ audit để thay thế.
+Hate không bắt buộc từng user. Sau khi đã tạo derivation, thay quy tắc phải tạo bản riêng,
 không âm thầm trộn kết quả. Target có thể tăng; không thay universe/source giữa lượt quét.
 
 Giữ mọi bài đủ metadata đã nghe, kể cả một lượt và chưa feedback. Đồng thời giữ love/hate

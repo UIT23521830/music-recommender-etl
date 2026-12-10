@@ -254,7 +254,8 @@ def snapshot(cat, store, *, active_database=None):
                     cp.backup(source,scratch/'quality-worker.sqlite3')
                     quality_worker=cp.gzip_database(scratch/'quality-worker.sqlite3',stage/'quality-worker.sqlite.bin')
                     quality_worker['numeric_id']=quality_uid
-                relative='quality-completed/user-'+str(quality_uid)+'.quality.bin'
+                from .quality_spec import archive_name
+                relative='quality-completed/'+archive_name(quality_uid,cat.get('quality_policy'))
                 if (cat.root/relative).is_file():
                     p=cat.root/relative;local[cat.root.name+'/'+relative]={'bytes':p.stat().st_size,'sha256':digest(p)}
                 elif relative in mounts.get('files',{}):

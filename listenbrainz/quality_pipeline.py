@@ -1,10 +1,12 @@
 """Resume retained evidence, complete one user at a time, stop at verified target."""
 from datetime import datetime,timezone,timedelta
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 import time
+import zipfile
 
 import requests
 
@@ -12,31 +14,58 @@ import single_pass
 import sharded_pipeline as cohorts
 from lb_etl import bulk,metadata,shared_history as history,single_checkpoint as cp,segmented
 from lb_etl import quality_history as qh,quality_spec as spec,quality_export as qe
+from lb_etl import artist_bulk
 from lb_etl.dump import pin
 from lb_etl.io import GIB,MIB,CapacityError,atomic_json,writer_lock,pause,utcnow
 from lb_etl.shards import Catalog,digest
 from lb_etl.state import State
 
 
-def install(cat,*,target=5000,min_tracks=1):
+def install(cat,*,target=5000,min_tracks=1,rich=False,upgrade_legacy=False):
     if type(target) is not int or not 1<=target<=100000:raise ValueError('Invalid user target')
-    contract=spec.make(min_tracks=min_tracks);old=cat.get('quality_policy')
-    if old and old!=contract:raise ValueError('Quality rules changed; explicit separate derivation required, no source reset')
     qh.enable(cat)
     evidence=qh.validate_source(cat.get('history_source') or cat.get('plan')['sources']['listens'])
+    contract=spec.make(min_tracks=min_tracks,rich=rich);old=cat.get('quality_policy')
+    migrating=bool(old and old!=contract)
+    orphan=None
+    if old and old!=contract:
+        legacy=spec.make(min_tracks=old.get('min_complete_recordings_per_user',1))
+        if not (upgrade_legacy and rich and old==legacy):
+            raise ValueError('Quality rules changed; explicit separate derivation required, no source reset')
+        # Keep old archives and their checkpoint references. Only the derived
+        # acceptance index is rebuilt; raw history/projection/API cursors stay.
+        active=cat.get('active_quality_user')
+        if active is not None:
+            relative='quality-completed/'+spec.archive_name(active,old)
+            local=cat.root/relative
+            mounts=getattr(cat,'_input_mounts',None)
+            if mounts is None and (cat.root/segmented.MOUNTS).exists():
+                mounts=json.loads((cat.root/segmented.MOUNTS).read_text(encoding='utf-8'))
+            entry=(mounts or {}).get('files',{}).get(relative)
+            if local.is_file() or entry:
+                path=local if local.is_file() else history.authenticated(cat,relative,entry['sha256'])
+                result=qe.verify(path,cat.get('lineage'),old,active)
+                orphan=(active,relative,path.stat().st_size,digest(path),int(result['qualified']),result['complete_tracks'])
     accepted=cat.db.execute('SELECT COUNT(*) FROM quality_outputs WHERE accepted=1').fetchone()[0]
-    if target<accepted:raise ValueError('Target is below already verified users; no implicit trimming')
+    if not migrating and target<accepted:raise ValueError('Target is below already verified users; no implicit trimming')
     with cat.transaction():
+        if migrating:
+            if orphan:cat.db.execute('INSERT OR IGNORE INTO quality_outputs VALUES (?,?,?,?,?,?)',orphan)
+            cat.db.execute('CREATE TABLE IF NOT EXISTS quality_legacy_outputs AS SELECT * FROM quality_outputs WHERE 0')
+            cat.db.execute('INSERT INTO quality_legacy_outputs SELECT * FROM quality_outputs')
+            cat.db.execute('DELETE FROM quality_outputs')
+            cat.db.execute("UPDATE quality_users SET status='ready' WHERE status IN ('accepted','rejected_metadata','processing')")
+            cat.set('quality_previous_policy',old)
         cat.set('quality_policy',contract);cat.set('quality_target',target)
         cat.set('quality_source_contract',evidence)
         cat.set('storage_layout',segmented.STORAGE);cat.set('retain_incomplete',True)
 
 
-def prepare(root,store,inputs,*,target=5000,min_tracks=1,with_demographics=False):
+def prepare(root,store,inputs,*,target=5000,min_tracks=20,with_demographics=False,rich=True,upgrade_legacy=False):
     summary=single_pass.prepare(root,store,inputs,first_run=False,with_demographics=with_demographics,bulk=True,partitioned=True,quality=True)
     cat=Catalog(root,max_bytes=segmented.WORKSPACE_LIMIT,max_control_bytes=GIB)
     try:
-        install(cat,target=target,min_tracks=min_tracks)
+        install(cat,target=target,min_tracks=min_tracks,rich=rich,upgrade_legacy=upgrade_legacy)
         marker=cp.snapshot(cat,store)
         summary=progress(cat,phase='quality_prepared',status='ready',last_saved_manifest=marker.relative_to(Path(store).parent).as_posix())
         print(json.dumps(summary,ensure_ascii=False),flush=True)
@@ -94,7 +123,7 @@ def process_user(cat,http,tick,user):
         qe.verify(history.authenticated(cat,already['file'],already['sha256']),cat.get('lineage'),contract,uid)
         with cat.transaction():cat.set('active_quality_user',None)
         return
-    relative='quality-completed/user-'+str(uid)+'.quality.bin';local=cat.root/relative
+    relative='quality-completed/'+spec.archive_name(uid,contract);local=cat.root/relative
     mounts=getattr(cat,'_input_mounts',None)
     if mounts is None and (cat.root/segmented.MOUNTS).exists():
         mounts=json.loads((cat.root/segmented.MOUNTS).read_text(encoding='utf-8'));cat._input_mounts=mounts
@@ -104,19 +133,58 @@ def process_user(cat,http,tick,user):
     with cat.transaction():
         cat.set('active_quality_user',uid);cat.db.execute("UPDATE quality_users SET status='processing' WHERE numeric_id=?",(uid,))
     root=cat.root/'quality-workers'/('user-'+str(uid))
+    if contract.get('user_gate_version') and not (root/'state.sqlite3').exists():
+        legacy=cat.db.execute("SELECT 1 FROM sqlite_master WHERE name='quality_legacy_outputs'").fetchone()
+        old=cat.db.execute('SELECT * FROM quality_legacy_outputs WHERE numeric_id=?',(uid,)).fetchone() if legacy else None
+        if old:
+            archived=history.authenticated(cat,old['file'],old['sha256'])
+            qe.verify(archived,cat.get('lineage'),cat.get('quality_previous_policy'),uid)
+            root.mkdir(parents=True,exist_ok=True)
+            temp=root/'.restore-legacy.sqlite3'
+            try:
+                with zipfile.ZipFile(archived) as bundle:
+                    cat.budget.check(bundle.getinfo('raw/state.sqlite3').file_size+MIB)
+                    with bundle.open('raw/state.sqlite3') as source,temp.open('wb') as output:
+                        shutil.copyfileobj(source,output,MIB);output.flush();os.fsync(output.fileno())
+                os.replace(temp,root/'state.sqlite3')
+            finally:temp.unlink(missing_ok=True)
     state=State(root,single_pass.WorkerBudget(root,cat),6*GIB)
     original=state.progress
     def notify(*args,**kw):original(*args,**kw);tick(worker=state)
     state.progress=notify
     try:
         cohorts.materialize_job(cat,job_for(cat,user),state)
-        with state.transaction():state.set('retain_incomplete',True);state.set('quality_derivation_policy',contract)
+        with state.transaction():
+            previous_contract=state.get('quality_derivation_policy')
+            state.set('retain_incomplete',True);state.set('quality_derivation_policy',contract)
+            if contract.get('user_gate_version') and previous_contract!=contract:
+                retry=[]
+                for row in state.db.execute("SELECT mbid,data FROM artists WHERE status='done'"):
+                    if spec.artist_missing(json.loads(row['data'] or '{}'),contract):retry.append((row['mbid'],))
+                if retry:
+                    state.db.executemany("UPDATE artists SET status='pending' WHERE mbid=?",retry)
+                    state.set('metadata_done',False)
         bulk.materialize(cat,job_for(cat,user),state)
         cat.view.update(phase='quality_user_history',current_quality_user=user['name'])
         qh.materialize(cat,user,state,tick)
-        metadata.resolve_local_msids(state);bulk.fill_feedback_mapping_gaps(state,http)
+        metadata.resolve_local_msids(state)
+        potential=True
+        if contract.get('user_gate_version'):
+            raw_count=state.db.execute('SELECT COUNT(*) FROM listens').fetchone()[0]
+            love_observed=state.db.execute('SELECT 1 FROM feedback WHERE score=1 LIMIT 1').fetchone()
+            potential=raw_count>=contract['min_clean_listens_per_user'] and bool(love_observed)
+        if potential:bulk.fill_feedback_mapping_gaps(state,http)
         cat.view['phase']='quality_user_metadata'
-        plan=state.get('plan');metadata.enrich(state,http,release_limit=plan.get('release_checks',10),wikidata=plan.get('wikidata',False))
+        plan=state.get('plan')
+        options={}
+        if contract.get('artist_metadata'):
+            options['artist_loader']=lambda worker,transport:artist_bulk.enrich(worker,transport,cat,lambda:tick(worker=worker))
+        if potential:
+            metadata.enrich(state,http,release_limit=plan.get('release_checks',10),wikidata=plan.get('wikidata',False),**options)
+        else:
+            # A necessary event/love condition already fails. Preserve raw and
+            # audit it without spending API calls on an impossible acceptance.
+            with state.transaction():state.set('metadata_done',True)
         cat.view['phase']='quality_user_export'
         path,result=qe.archive(state,cat,user,contract,tick)
         finish_user(cat,user,path,result)

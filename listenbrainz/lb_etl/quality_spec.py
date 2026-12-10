@@ -8,9 +8,9 @@ LISTEN_FIELDS=('user_id','recording_mbid','listened_at','track_name','artist_nam
 FEEDBACK_FIELDS=('user_id','recording_mbid','score','created','recording_msid')
 
 
-def make(*,min_tracks=1):
+def make(*,min_tracks=1,rich=False):
     if type(min_tracks) is not int or min_tracks<1:raise ValueError('min_tracks must be positive')
-    return {'version':VERSION,'selection':'all-metadata-complete-recordings','min_user_history_span_days_exclusive':60,
+    contract={'version':VERSION,'selection':'all-metadata-complete-recordings','min_user_history_span_days_exclusive':60,
             'high_frequency_exclusive':500,'frequency_is_a_flag_not_an_item_gate':True,
             'min_complete_recordings_per_user':min_tracks,'recording_required_fields':list(RECORD_FIELDS),
             'artist_fields':list(ARTIST_FIELDS),'artist_required_fields':['artist_mbid','name','type','country','area','genres','tags'],
@@ -19,6 +19,26 @@ def make(*,min_tracks=1):
             'no_feedback_means':'No feedback observed in collected sources; not score=0 or confirmed never rated',
             'history_scope':'all-before-item-filter, complete per user in pinned dump',
             'listen_required_fields':list(LISTEN_FIELDS),'feedback_required_fields':list(FEEDBACK_FIELDS)}
+    if rich:
+        if min_tracks<20:raise ValueError('Rich users require at least 20 complete listened recordings')
+        contract.update(user_gate_version='quality-rich/v1',min_clean_listens_per_user=1000,
+                        min_verified_loves_per_user=1,artist_metadata='official-dump-plus-batched-wikidata/v1')
+    return contract
+
+
+def user_assessment(contract,counts,verified_loves,first,last):
+    reasons=[]
+    if last-first<=60*86400:reasons.append('history_span_not_over_60_days')
+    if len(counts)<contract['min_complete_recordings_per_user']:reasons.append('insufficient_complete_listened_recordings')
+    if sum(counts.values())<contract.get('min_clean_listens_per_user',0):reasons.append('insufficient_clean_listens')
+    if verified_loves<contract.get('min_verified_loves_per_user',0):reasons.append('insufficient_verified_loves')
+    return {'eligible':not reasons,'reasons':reasons,'clean_listens':sum(counts.values()),
+            'distinct_recordings':len(counts),'verified_loves':verified_loves}
+
+
+def archive_name(uid,contract):
+    suffix='.rich-v1' if contract.get('user_gate_version') else ''
+    return 'user-'+str(uid)+suffix+'.quality.bin'
 
 
 def date_valid(value):

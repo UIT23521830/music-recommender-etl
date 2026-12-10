@@ -230,7 +230,9 @@ class QualityTests(Isolated):
             p=Path(__file__).resolve().parents[1]/'notebooks'/f'music_quality_5000_{mode}_demographics.ipynb'
             n=json.loads(p.read_text(encoding='utf-8'));codes=[''.join(c['source']) for c in n['cells'] if c['cell_type']=='code']
             for code in codes:compile(code,'quality-notebook','exec')
-            self.assertIn('TARGET_USERS = 5000',codes[0]);self.assertIn("'v2.9.0'",codes[1])
+            self.assertIn('TARGET_USERS = 5000',codes[0]);self.assertIn("'v2.10.0'",codes[1])
+            self.assertIn('MIN_COMPLETE_LISTENED_TRACKS = 20',codes[0])
+            self.assertIn('rich=True',codes[1]);self.assertIn('upgrade_legacy=',codes[1])
             self.assertIn('quality_pipeline.prepare',codes[1]);self.assertIn('quality_pipeline.run',codes[2])
             self.assertIn('checkpoint_seconds=180',codes[2]);self.assertIn('progress_seconds=600',codes[2])
             self.assertIn('hours=10',codes[2]);self.assertIn('Restart Session',codes[1])
